@@ -19,7 +19,7 @@ public:
     Immediate(const Immediate &) = delete;
     Immediate &operator=(const Immediate &) = delete;
 
-    bool Open(const char *vertexSpv, const char *fragmentSpv);
+    bool Open(const char *vertexSpv, const char *fragmentSpv, bool depthTest = false);
     void BeginFrame();
     bool Draw(const ImmediateVertex *vertices, uint32_t vertexCount, const uint16_t *indices, uint32_t indexCount);
     bool SampleColor();
@@ -29,7 +29,7 @@ private:
     bool CreateBuffers();
     bool CreateWhiteTexture();
     bool CreateDescriptors();
-    bool CreatePipeline(const char *vertexSpv, const char *fragmentSpv);
+    bool CreatePipeline(const char *vertexSpv, const char *fragmentSpv, bool depthTest);
 
     Panel &panel;
     VkBuffer buffer = VK_NULL_HANDLE;

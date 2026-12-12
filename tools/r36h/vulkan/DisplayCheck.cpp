@@ -4,6 +4,7 @@
 
 #include <SDL.h>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <vector>
@@ -48,8 +49,16 @@ bool CheckDisplay(const char *vertexSpv, const char *fragmentSpv, const std::vec
     if (!panel.Open({640, 480}, 59936))
         return false;
     re3::vulkan::Immediate immediate(panel);
-    if (vertexSpv && !immediate.Open(vertexSpv, fragmentSpv))
+    const bool checkDepth = !batches.empty() && std::getenv("RE3_VK_CHECK_DEPTH");
+    if (vertexSpv && !immediate.Open(vertexSpv, fragmentSpv, checkDepth))
         return false;
+    auto farBatches = checkDepth ? batches : std::vector<Batch>{};
+    for (auto &batch : farBatches)
+        for (auto &vertex : batch.vertices) {
+            vertex.z = 0.5f;
+            vertex.r = vertex.g = 0;
+            vertex.b = vertex.a = 255;
+        }
 
     const auto extent = panel.Extent();
     constexpr unsigned frameCount = 90;
@@ -63,11 +72,18 @@ bool CheckDisplay(const char *vertexSpv, const char *fragmentSpv, const std::vec
         color.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
         color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
         color.clearValue.color = {{0.035f, 0.085f, 0.15f, 1.0f}};
+        VkRenderingAttachmentInfo depth{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+        depth.imageView = panel.DepthView();
+        depth.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+        depth.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+        depth.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        depth.clearValue.depthStencil = {1.0f, 0};
         VkRenderingInfo rendering{VK_STRUCTURE_TYPE_RENDERING_INFO};
         rendering.renderArea.extent = extent;
         rendering.layerCount = 1;
         rendering.colorAttachmentCount = 1;
         rendering.pColorAttachments = &color;
+        rendering.pDepthAttachment = &depth;
         vkCmdBeginRendering(panel.Commands(), &rendering);
 
         const float x = float(extent.width - 96) * frame / (frameCount - 1);
@@ -82,6 +98,9 @@ bool CheckDisplay(const char *vertexSpv, const char *fragmentSpv, const std::vec
                     break;
                 }
             }
+            for (const auto &batch : farBatches)
+                drew = drew && immediate.Draw(batch.vertices.data(), uint32_t(batch.vertices.size()),
+                                             batch.indices.data(), uint32_t(batch.indices.size()));
         } else if (vertexSpv) {
             immediate.BeginFrame();
             const re3::vulkan::ImmediateVertex vertices[] = {
@@ -111,6 +130,8 @@ bool CheckDisplay(const char *vertexSpv, const char *fragmentSpv, const std::vec
                 vertexSpv ? "indexed draw" : "clear");
     if (!batches.empty())
         std::printf("Captured librw Im2D batches per frame: %zu\n", batches.size());
+    if (checkDepth)
+        std::puts("Depth check drew the opaque blue copies after the captured geometry");
     if (sampledColor && !immediate.PrintColorSamples())
         return false;
     return true;

@@ -49,7 +49,8 @@ bool GraphicsPresentQueue(VkPhysicalDevice device, VkSurfaceKHR surface, uint32_
 
 void Transition(VkCommandBuffer commands, VkImage image, VkImageLayout before, VkImageLayout after,
                 VkPipelineStageFlags srcStage, VkPipelineStageFlags dstStage,
-                VkAccessFlags srcAccess, VkAccessFlags dstAccess)
+                VkAccessFlags srcAccess, VkAccessFlags dstAccess,
+                VkImageAspectFlags aspect = VK_IMAGE_ASPECT_COLOR_BIT)
 {
     VkImageMemoryBarrier barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
     barrier.srcAccessMask = srcAccess;
@@ -59,7 +60,7 @@ void Transition(VkCommandBuffer commands, VkImage image, VkImageLayout before, V
     barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     barrier.image = image;
-    barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    barrier.subresourceRange = {aspect, 0, 1, 0, 1};
     vkCmdPipelineBarrier(commands, srcStage, dstStage, 0, 0, nullptr, 0, nullptr, 1, &barrier);
 }
 
@@ -69,6 +70,12 @@ Panel::~Panel()
 {
     if (device) {
         vkDeviceWaitIdle(device);
+        if (depthView)
+            vkDestroyImageView(device, depthView, nullptr);
+        if (depthImage)
+            vkDestroyImage(device, depthImage, nullptr);
+        if (depthMemory)
+            vkFreeMemory(device, depthMemory, nullptr);
         for (const auto semaphore : rendered)
             if (semaphore)
                 vkDestroySemaphore(device, semaphore, nullptr);
@@ -102,7 +109,8 @@ bool Panel::Open(VkExtent2D requestedExtent, uint32_t refreshMilliHz)
     info.enabledExtensionCount = 2;
     info.ppEnabledExtensionNames = extensions;
     return Check(vkCreateInstance(&info, nullptr, &instance), "vkCreateInstance") &&
-           OpenDisplay(requestedExtent, refreshMilliHz) && OpenDevice() && OpenSwapchain() && OpenCommands();
+           OpenDisplay(requestedExtent, refreshMilliHz) && OpenDevice() &&
+           OpenSwapchain() && OpenDepth() && OpenCommands();
 }
 
 bool Panel::OpenDisplay(VkExtent2D requestedExtent, uint32_t refreshMilliHz)
@@ -278,6 +286,56 @@ bool Panel::OpenSwapchain()
     return true;
 }
 
+bool Panel::OpenDepth()
+{
+    for (const auto candidate : {VK_FORMAT_D32_SFLOAT, VK_FORMAT_D16_UNORM}) {
+        VkFormatProperties properties{};
+        vkGetPhysicalDeviceFormatProperties(physical, candidate, &properties);
+        if (properties.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) {
+            depthFormat = candidate;
+            break;
+        }
+    }
+    if (depthFormat == VK_FORMAT_UNDEFINED)
+        return false;
+
+    VkImageCreateInfo image{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+    image.imageType = VK_IMAGE_TYPE_2D;
+    image.format = depthFormat;
+    image.extent = {extent.width, extent.height, 1};
+    image.mipLevels = image.arrayLayers = 1;
+    image.samples = VK_SAMPLE_COUNT_1_BIT;
+    image.tiling = VK_IMAGE_TILING_OPTIMAL;
+    image.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
+    if (!Check(vkCreateImage(device, &image, nullptr, &depthImage), "depth image"))
+        return false;
+
+    VkMemoryRequirements size{};
+    vkGetImageMemoryRequirements(device, depthImage, &size);
+    VkPhysicalDeviceMemoryProperties memory{};
+    vkGetPhysicalDeviceMemoryProperties(physical, &memory);
+    uint32_t type = 0;
+    for (; type < memory.memoryTypeCount; ++type)
+        if ((size.memoryTypeBits & (1u << type)) &&
+            (memory.memoryTypes[type].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT))
+            break;
+    if (type == memory.memoryTypeCount)
+        return false;
+    VkMemoryAllocateInfo allocate{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+    allocate.allocationSize = size.size;
+    allocate.memoryTypeIndex = type;
+    if (!Check(vkAllocateMemory(device, &allocate, nullptr, &depthMemory), "depth memory") ||
+        !Check(vkBindImageMemory(device, depthImage, depthMemory, 0), "bind depth memory"))
+        return false;
+
+    VkImageViewCreateInfo view{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+    view.image = depthImage;
+    view.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    view.format = depthFormat;
+    view.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1};
+    return Check(vkCreateImageView(device, &view, nullptr, &depthView), "depth view");
+}
+
 bool Panel::OpenCommands()
 {
     VkCommandPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
@@ -314,6 +372,11 @@ bool Panel::BeginFrame()
                VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
                0, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
     copiedColor = false;
+    Transition(commands, depthImage, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+               VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+               VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+               0, VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+               VK_IMAGE_ASPECT_DEPTH_BIT);
     return true;
 }
 

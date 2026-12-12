@@ -28,12 +28,15 @@ public:
     VkImageView ColorView() const { return views[imageIndex]; }
     VkExtent2D Extent() const { return extent; }
     VkFormat Format() const { return format; }
+    VkImageView DepthView() const { return depthView; }
+    VkFormat DepthFormat() const { return depthFormat; }
 
 private:
     bool OpenDisplay(VkExtent2D requestedExtent, uint32_t refreshMilliHz);
     bool OpenDevice();
     bool OpenSwapchain();
     bool OpenCommands();
+    bool OpenDepth();
 
     VkInstance instance = VK_NULL_HANDLE;
     VkPhysicalDevice physical = VK_NULL_HANDLE;
@@ -44,6 +47,10 @@ private:
     VkSwapchainKHR swapchain = VK_NULL_HANDLE;
     VkExtent2D extent = {};
     VkFormat format = VK_FORMAT_UNDEFINED;
+    VkFormat depthFormat = VK_FORMAT_UNDEFINED;
+    VkImage depthImage = VK_NULL_HANDLE;
+    VkDeviceMemory depthMemory = VK_NULL_HANDLE;
+    VkImageView depthView = VK_NULL_HANDLE;
     std::vector<VkImage> images;
     std::vector<VkImageView> views;
     std::vector<VkSemaphore> rendered;

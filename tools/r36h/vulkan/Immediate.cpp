@@ -85,9 +85,10 @@ Immediate::~Immediate()
         vkFreeMemory(device, memory, nullptr);
 }
 
-bool Immediate::Open(const char *vertexSpv, const char *fragmentSpv)
+bool Immediate::Open(const char *vertexSpv, const char *fragmentSpv, bool depthTest)
 {
-    return CreateBuffers() && CreateWhiteTexture() && CreateDescriptors() && CreatePipeline(vertexSpv, fragmentSpv);
+    return CreateBuffers() && CreateWhiteTexture() && CreateDescriptors() &&
+           CreatePipeline(vertexSpv, fragmentSpv, depthTest);
 }
 
 bool Immediate::CreateBuffers()
@@ -260,7 +261,7 @@ bool Immediate::CreateDescriptors()
     return true;
 }
 
-bool Immediate::CreatePipeline(const char *vertexSpv, const char *fragmentSpv)
+bool Immediate::CreatePipeline(const char *vertexSpv, const char *fragmentSpv, bool depthTest)
 {
     const auto device = panel.Device();
     VkPipelineLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
@@ -321,6 +322,11 @@ bool Immediate::CreatePipeline(const char *vertexSpv, const char *fragmentSpv)
         VkPipelineRenderingCreateInfo target{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
         target.colorAttachmentCount = 1;
         target.pColorAttachmentFormats = &format;
+        target.depthAttachmentFormat = panel.DepthFormat();
+        VkPipelineDepthStencilStateCreateInfo depth{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+        depth.depthTestEnable = depthTest;
+        depth.depthWriteEnable = depthTest;
+        depth.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
         VkGraphicsPipelineCreateInfo info{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
         info.pNext = &target;
         info.stageCount = 2;
@@ -331,6 +337,7 @@ bool Immediate::CreatePipeline(const char *vertexSpv, const char *fragmentSpv)
         info.pRasterizationState = &raster;
         info.pMultisampleState = &samples;
         info.pColorBlendState = &blends;
+        info.pDepthStencilState = &depth;
         info.layout = layout;
         success = Check(vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &info, nullptr, &pipeline),
                         "immediate pipeline");
