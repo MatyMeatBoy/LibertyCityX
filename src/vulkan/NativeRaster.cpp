@@ -40,6 +40,8 @@ std::vector<std::unique_ptr<TextureStaging>> staging;
 std::vector<std::unique_ptr<Texture>> retired;
 std::map<std::pair<uint32_t, uint32_t>, VkSampler> samplers;
 VkDevice samplerDevice = VK_NULL_HANDLE;
+rw::bool32 palettedD3D8Rasters = 1;
+bool installed = false;
 
 void *DestroyRaster(void *object, rw::int32, rw::int32)
 {
@@ -235,6 +237,12 @@ void RegisterNativeRasterPlugin()
 
 void InstallNativeRasterDriver()
 {
+    if (!installed) {
+        // Ask the D3D8 reader to expand TXD palettes, including XRGB's unused alpha byte.
+        palettedD3D8Rasters = rw::d3d::isP8supported;
+        rw::d3d::isP8supported = 0;
+        installed = true;
+    }
     auto &driver = *rw::engine->driver[rw::PLATFORM_GL3];
     driver.rasterCreate = CreateRaster;
     driver.rasterLock = LockRaster;
@@ -307,6 +315,10 @@ bool ResolveNativeRaster(rw::Raster *raster, uint32_t filterAddressing,
 
 void ReleaseNativeRasters()
 {
+    if (installed) {
+        rw::d3d::isP8supported = palettedD3D8Rasters;
+        installed = false;
+    }
     retired.clear();
     staging.clear();
     for (auto &entry : rasters) {
