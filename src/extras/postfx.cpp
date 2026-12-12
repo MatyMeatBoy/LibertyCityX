@@ -1,5 +1,8 @@
 #define WITHD3D
 #include "common.h"
+#ifdef RE3_NATIVE_VULKAN
+#include "NativeDevice.h"
+#endif
 
 #ifdef EXTENDED_COLOURFILTER
 
@@ -48,6 +51,10 @@ CPostFX::InitOnce(void)
 void
 CPostFX::Open(RwCamera *cam)
 {
+#ifdef RE3_NATIVE_VULKAN
+	if (re3::vulkan::NativeDeviceActive())
+		return;
+#endif
 	if(pFrontBuffer)
 		Close();
 
@@ -377,6 +384,10 @@ CPostFX::GetBackBuffer(RwCamera *cam)
 void
 CPostFX::Render(RwCamera *cam, uint32 red, uint32 green, uint32 blue, uint32 blur, int32 type, uint32 bluralpha)
 {
+#ifdef RE3_NATIVE_VULKAN
+	if (re3::vulkan::NativeDeviceActive())
+		return;
+#endif
 	switch(type)
 	{
 	case MOTION_BLUR_SECURITY_CAM:

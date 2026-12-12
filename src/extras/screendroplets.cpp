@@ -1,5 +1,8 @@
 #define WITHD3D
 #include "common.h"
+#ifdef RE3_NATIVE_VULKAN
+#include "NativeDevice.h"
+#endif
 
 #ifdef SCREEN_DROPLETS
 
@@ -105,6 +108,10 @@ CreateDropMask(int32 size)
 void
 ScreenDroplets::InitDraw(void)
 {
+#ifdef RE3_NATIVE_VULKAN
+	if (re3::vulkan::NativeDeviceActive())
+		return;
+#endif
 	ms_maskTex = CreateDropMask(64);
 
 	ms_screenTex = RwTextureCreate(nil);
@@ -133,6 +140,10 @@ ScreenDroplets::InitDraw(void)
 void
 ScreenDroplets::Shutdown(void)
 {
+#ifdef RE3_NATIVE_VULKAN
+	if (re3::vulkan::NativeDeviceActive())
+		return;
+#endif
 	if(ms_maskTex){
 		RwTextureDestroy(ms_maskTex);
 		ms_maskTex = nil;
@@ -196,6 +207,10 @@ StartStoring(int numIndices, int numVertices, RwImVertexIndex **indexStart, Im2D
 void
 ScreenDroplets::Render(void)
 {
+#ifdef RE3_NATIVE_VULKAN
+	if (re3::vulkan::NativeDeviceActive())
+		return;
+#endif
 	ScreenDrop *drop;
 
 	// The droplets sample the scene only when there is geometry to draw.

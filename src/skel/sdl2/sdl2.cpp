@@ -444,6 +444,16 @@ RwBool IsForegroundApp()
 RwBool
 psSelectDevice()
 {
+#ifdef RE3_NATIVE_VULKAN
+	if (re3::vulkan::NativeGameRequested()) {
+		GcurSel = GcurSelVM = 0;
+		RsGlobal.maximumWidth = RsGlobal.width = 640;
+		RsGlobal.maximumHeight = RsGlobal.height = 480;
+		PSGLOBAL(fullScreen) = TRUE;
+		openParams.fullscreen = true;
+		return RwEngineSetSubSystem(0) && RwEngineSetVideoMode(0);
+	}
+#endif
 	RwVideoMode			vm;
 	RwInt32				subSysNum;
 	RwInt32				AutoRenderer = 0;
@@ -1309,10 +1319,17 @@ main(int argc, char *argv[])
 	if( rsEVENTERROR == RsEventHandler(rsRWINITIALIZE, &openParams) )
 	{
 		RsEventHandler(rsTERMINATE, nil);
-
+#ifdef RE3_NATIVE_VULKAN
+		if (re3::vulkan::NativeGameRequested())
+			return 1;
+#endif
 		return 0;
 	}
 
+#ifdef RE3_NATIVE_VULKAN
+	if (re3::vulkan::NativeDeviceActive())
+		fprintf(stderr, "re3 experimental renderer: Vulkan\n");
+#endif
 	psPostRWinit();
 
 	ControlsManager.InitDefaultControlConfigMouse(MousePointerStateHelper.GetMouseSetUp());
@@ -1430,6 +1447,14 @@ main(int argc, char *argv[])
 		while( !RsGlobal.quit && !FrontEndMenuManager.m_bWantToRestart && !SDL_QuitRequested())
 #endif
 		{
+#ifdef RE3_NATIVE_VULKAN
+			if (re3::vulkan::NativeDeviceFailed()) {
+				RsGlobal.quit = TRUE;
+				break;
+			}
+			if (re3::vulkan::NativeDeviceActive())
+				re3::vulkan::SetNativeGameplay(gGameState == GS_PLAYING_GAME);
+#endif
 			inputEventHandler();
 
 #ifndef MASTER
@@ -1765,6 +1790,10 @@ main(int argc, char *argv[])
 	 */
 	RsEventHandler(rsTERMINATE, nil);
 
+#ifdef RE3_NATIVE_VULKAN
+	if (re3::vulkan::NativeDeviceFailed())
+		return 1;
+#endif
 	return 0;
 }
 

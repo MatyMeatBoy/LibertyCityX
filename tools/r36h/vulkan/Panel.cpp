@@ -1,5 +1,10 @@
 #include "Panel.h"
 
+#ifdef RE3_NATIVE_VULKAN
+#include <SDL.h>
+#include <SDL_vulkan.h>
+#endif
+
 #include <algorithm>
 #include <cstdio>
 #include <limits>
@@ -26,6 +31,18 @@ bool EnumerateList(std::vector<T> &items, Enumerate enumerate)
         return false;
     items.resize(size);
     return true;
+}
+
+bool SupportsDynamicRendering(VkPhysicalDevice gpu, VkPhysicalDeviceProperties &properties)
+{
+    vkGetPhysicalDeviceProperties(gpu, &properties);
+    if (properties.apiVersion < VK_API_VERSION_1_3)
+        return false;
+    VkPhysicalDeviceVulkan13Features features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
+    VkPhysicalDeviceFeatures2 features2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+    features2.pNext = &features;
+    vkGetPhysicalDeviceFeatures2(gpu, &features2);
+    return features.dynamicRendering;
 }
 
 bool GraphicsPresentQueue(VkPhysicalDevice device, VkSurfaceKHR surface, uint32_t &family)
@@ -113,6 +130,51 @@ bool Panel::Open(VkExtent2D requestedExtent, uint32_t refreshMilliHz)
            OpenSwapchain() && OpenDepth() && OpenCommands();
 }
 
+#ifdef RE3_NATIVE_VULKAN
+bool Panel::OpenWindow(SDL_Window *window)
+{
+    std::vector<const char *> extensions;
+    if (!EnumerateList(extensions, [&](auto count, auto out) {
+            return SDL_Vulkan_GetInstanceExtensions(window, count, out) ? VK_SUCCESS : VK_ERROR_EXTENSION_NOT_PRESENT;
+        })) {
+        std::fprintf(stderr, "SDL Vulkan instance extensions: %s\n", SDL_GetError());
+        return false;
+    }
+    VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
+    app.pApplicationName = "RE3 Vulkan window";
+    app.apiVersion = VK_API_VERSION_1_3;
+    VkInstanceCreateInfo info{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
+    info.pApplicationInfo = &app;
+    info.enabledExtensionCount = uint32_t(extensions.size());
+    info.ppEnabledExtensionNames = extensions.data();
+    if (!Check(vkCreateInstance(&info, nullptr, &instance), "vkCreateInstance"))
+        return false;
+    if (!SDL_Vulkan_CreateSurface(window, instance, &surface)) {
+        std::fprintf(stderr, "SDL Vulkan window surface: %s\n", SDL_GetError());
+        return false;
+    }
+    std::vector<VkPhysicalDevice> devices;
+    if (!EnumerateList(devices, [&](auto count, auto out) { return vkEnumeratePhysicalDevices(instance, count, out); }))
+        return false;
+    for (const auto gpu : devices) {
+        VkPhysicalDeviceProperties properties{};
+        if (!SupportsDynamicRendering(gpu, properties) || !GraphicsPresentQueue(gpu, surface, family))
+            continue;
+        int width = 0, height = 0;
+        SDL_Vulkan_GetDrawableSize(window, &width, &height);
+        if (width <= 0 || height <= 0)
+            return false;
+        extent = {uint32_t(width), uint32_t(height)};
+        physical = gpu;
+        std::fprintf(stderr, "Vulkan %s, %ux%u on SDL window surface\n", properties.deviceName,
+                     extent.width, extent.height);
+        return OpenDevice() && OpenSwapchain() && OpenDepth() && OpenCommands();
+    }
+    std::fputs("No Vulkan 1.3 graphics queue supports the SDL window surface\n", stderr);
+    return false;
+}
+#endif
+
 bool Panel::OpenDisplay(VkExtent2D requestedExtent, uint32_t refreshMilliHz)
 {
     std::vector<VkPhysicalDevice> devices;
@@ -123,14 +185,7 @@ bool Panel::OpenDisplay(VkExtent2D requestedExtent, uint32_t refreshMilliHz)
 
     for (const auto gpu : devices) {
         VkPhysicalDeviceProperties properties;
-        vkGetPhysicalDeviceProperties(gpu, &properties);
-        if (properties.apiVersion < VK_API_VERSION_1_3)
-            continue;
-        VkPhysicalDeviceVulkan13Features features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
-        VkPhysicalDeviceFeatures2 features2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
-        features2.pNext = &features;
-        vkGetPhysicalDeviceFeatures2(gpu, &features2);
-        if (!features.dynamicRendering)
+        if (!SupportsDynamicRendering(gpu, properties))
             continue;
 
         std::vector<VkDisplayPropertiesKHR> displays;

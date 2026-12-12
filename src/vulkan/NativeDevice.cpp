@@ -3,6 +3,8 @@
 #ifdef RE3_NATIVE_VULKAN
 #include <rw.h>
 #include "NativeRaster.h"
+#include "NativeRenderTarget.h"
+#include "NativeImmediate3D.h"
 #include "NativeWorld.h"
 #include "Panel.h"
 #include "Immediate.h"
@@ -30,8 +32,13 @@ struct DeviceContext {
     std::array<void *, rw::GSALPHATESTREF + 1> states{};
     std::string title;
     bool ownsSDL = false;
+    rw::Camera *camera = nullptr;
+    VkExtent2D renderExtent{};
+    bool frameAcquired = false;
+    bool displayWritten = false;
     bool rendering = false;
     bool failed = false;
+    bool gameplay = false;
     unsigned presented = 0;
     unsigned texturedIm2D = 0;
 };
@@ -52,6 +59,7 @@ void Stop()
     context.immediate.reset();
     if (context.panel && context.panel->Device()) {
         vkDeviceWaitIdle(context.panel->Device());
+        CloseNativeImmediate3D();
         CloseNativeWorld();
         ReleaseNativeRasters();
     }
@@ -59,6 +67,8 @@ void Stop()
     if (context.window)
         SDL_DestroyWindow(context.window);
     context.window = nullptr;
+    context.camera = nullptr;
+    context.frameAcquired = false;
     context.rendering = false;
 }
 
@@ -92,15 +102,20 @@ int System(rw::DeviceReq request, void *argument, rw::int32 index)
         return 1;
     }
     case rw::DEVICEINIT: {
+        const char *testSurface = std::getenv("RE3_VK_SDL_SURFACE");
+        const bool useSDLWindow = testSurface && std::strcmp(testSurface, "1") == 0;
+        const Uint32 windowFlags = SDL_WINDOW_VULKAN | (useSDLWindow ? 0 : SDL_WINDOW_FULLSCREEN);
         context.window = SDL_CreateWindow(context.title.c_str(), SDL_WINDOWPOS_UNDEFINED,
-            SDL_WINDOWPOS_UNDEFINED, 640, 480, SDL_WINDOW_FULLSCREEN | SDL_WINDOW_VULKAN);
+            SDL_WINDOWPOS_UNDEFINED, 640, 480, windowFlags);
         if (!context.window) {
             Fail(SDL_GetError());
             return 0;
         }
         context.panel = std::make_unique<Panel>();
-        if (!context.panel->Open({640, 480}, PanelRefreshMilliHz)) {
-            Fail("could not open direct display");
+        const bool ready = useSDLWindow ? context.panel->OpenWindow(context.window) :
+            context.panel->Open({640, 480}, PanelRefreshMilliHz);
+        if (!ready) {
+            Fail(useSDLWindow ? "could not open Vulkan window surface" : "could not open direct display");
             Stop();
             return 0;
         }
@@ -148,33 +163,98 @@ int System(rw::DeviceReq request, void *argument, rw::int32 index)
     return 0;
 }
 
-void ClearCamera(rw::Camera *camera, rw::RGBA *color, rw::uint32 flags)
+bool CameraIsOffscreen(const rw::Camera *camera)
 {
-    if (context.failed || !context.panel)
-        return;
-    if (!camera || !camera->frameBuffer || camera->frameBuffer->type != rw::Raster::CAMERA) {
-        Fail("only the display camera is available in the native probe");
-        return;
-    }
-    if (context.rendering) {
-        Fail("multiple camera targets require the native raster backend");
-        return;
-    }
+    return camera && camera->frameBuffer && camera->frameBuffer->type == rw::Raster::CAMERATEXTURE;
+}
+
+bool BeginFrame()
+{
+    if (context.frameAcquired)
+        return true;
     auto &panel = *context.panel;
     if (!panel.BeginFrame()) {
         Fail("frame acquisition failed");
-        return;
+        return false;
     }
+    context.frameAcquired = true;
+    context.displayWritten = false;
     if (context.immediate && !context.immediate->BeginFrame())
         Fail("could not reset Im2D state for the new frame");
     BeginNativeWorldFrame();
-    SetNativeWorldCamera(camera);
+    BeginNativeImmediate3DFrame();
     if (UploadNativeRasters(panel.PhysicalDevice(), panel.Device(), panel.Commands()) != VK_SUCCESS)
         Fail("texture upload commands failed");
+    return !context.failed;
+}
+
+void EndPass()
+{
+    if (!context.rendering)
+        return;
+    auto &panel = *context.panel;
+    vkCmdEndRendering(panel.Commands());
+    context.displayWritten |= !CameraIsOffscreen(context.camera);
+    if (CameraIsOffscreen(context.camera) &&
+        !FinishNativeCameraRaster(context.camera->frameBuffer, panel.Commands()))
+        Fail("could not transition the offscreen color raster for sampling");
+    context.rendering = false;
+    context.camera = nullptr;
+}
+
+void BeginPass(rw::Camera *camera, const rw::RGBA *color, rw::uint32 flags, bool loadExisting)
+{
+    if (context.failed || !context.panel || !BeginFrame())
+        return;
+    if (!camera || !camera->frameBuffer) {
+        Fail("camera is missing its color raster");
+        return;
+    }
+    if (context.rendering)
+        EndPass();
+    if (context.failed)
+        return;
+    auto &panel = *context.panel;
+    const bool offscreen = CameraIsOffscreen(camera);
+    auto *colorRaster = camera->frameBuffer;
+    VkImageView colorView = panel.ColorView();
+    VkImageView depthView = camera->zBuffer ? panel.DepthView() : VK_NULL_HANDLE;
+    VkExtent2D extent = panel.Extent();
+    if (offscreen) {
+        if (colorRaster->width <= 0 || colorRaster->height <= 0 ||
+            colorRaster->offsetX || colorRaster->offsetY) {
+            Fail("offscreen camera requires a positive raster extent without an offset");
+            return;
+        }
+        extent = {uint32_t(colorRaster->width), uint32_t(colorRaster->height)};
+        const auto prepare = [&](rw::Raster *raster, VkFormat format, VkImageView &view) {
+            return PrepareNativeCameraRaster(raster, panel.PhysicalDevice(), panel.Device(),
+                                             panel.Commands(), format, view) == VK_SUCCESS;
+        };
+        if (!prepare(colorRaster, panel.Format(), colorView) ||
+            (camera->zBuffer && !prepare(camera->zBuffer, panel.DepthFormat(), depthView))) {
+            Fail("could not prepare Vulkan offscreen camera rasters");
+            return;
+        }
+    } else if (colorRaster->type != rw::Raster::CAMERA) {
+        Fail("unsupported Vulkan camera raster type");
+        return;
+    }
+    loadExisting |= !offscreen && context.displayWritten;
+    if (loadExisting) {
+        VkMemoryBarrier access{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+        access.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+        access.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT;
+        constexpr VkPipelineStageFlags stages = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+            VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+        vkCmdPipelineBarrier(panel.Commands(), stages, stages, VK_DEPENDENCY_BY_REGION_BIT,
+                             1, &access, 0, nullptr, 0, nullptr);
+    }
     VkRenderingAttachmentInfo target{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
-    target.imageView = panel.ColorView();
+    target.imageView = colorView;
     target.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-    target.loadOp = flags & rw::Camera::CLEARIMAGE ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    target.loadOp = (flags & rw::Camera::CLEARIMAGE) ? VK_ATTACHMENT_LOAD_OP_CLEAR :
+        loadExisting ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_DONT_CARE;
     target.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
     if (color) {
         const float normalize = 1.0f / 255.0f;
@@ -182,31 +262,80 @@ void ClearCamera(rw::Camera *camera, rw::RGBA *color, rw::uint32 flags)
                                     color->blue * normalize, color->alpha * normalize}};
     }
     VkRenderingAttachmentInfo depth{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
-    depth.imageView = panel.DepthView();
+    depth.imageView = depthView;
     depth.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
-    depth.loadOp = flags & rw::Camera::CLEARZ ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-    depth.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    depth.loadOp = (flags & rw::Camera::CLEARZ) ? VK_ATTACHMENT_LOAD_OP_CLEAR :
+        loadExisting ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    depth.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
     depth.clearValue.depthStencil = {1.0f, 0};
     VkRenderingInfo rendering{VK_STRUCTURE_TYPE_RENDERING_INFO};
-    rendering.renderArea = {{0, 0}, panel.Extent()};
+    rendering.renderArea = {{0, 0}, extent};
     rendering.layerCount = 1;
     rendering.colorAttachmentCount = 1;
     rendering.pColorAttachments = &target;
-    rendering.pDepthAttachment = &depth;
+    rendering.pDepthAttachment = depthView ? &depth : nullptr;
     vkCmdBeginRendering(panel.Commands(), &rendering);
+    context.camera = camera;
+    context.renderExtent = extent;
     context.rendering = true;
+    SetNativeWorldCamera(camera);
+    SetNativeImmediate3DCamera(camera);
 }
 
-void ShowRaster(rw::Raster *, rw::uint32)
+void ClearCamera(rw::Camera *camera, rw::RGBA *color, rw::uint32 flags)
 {
-    if (!context.rendering)
+    BeginPass(camera, color, flags, context.rendering && context.camera == camera);
+}
+
+void BeginCamera(rw::Camera *camera)
+{
+    if (!context.rendering || context.camera != camera)
+        BeginPass(camera, nullptr, 0, false);
+}
+
+void EndCamera(rw::Camera *camera)
+{
+    if (context.camera == camera && CameraIsOffscreen(camera))
+        EndPass();
+}
+
+void ShowRaster(rw::Raster *raster, rw::uint32)
+{
+    if (!context.frameAcquired || !raster || raster->type != rw::Raster::CAMERA)
         return;
-    vkCmdEndRendering(context.panel->Commands());
-    context.rendering = false;
-    if (!context.panel->Present())
+    EndPass();
+    context.frameAcquired = false;
+    const bool presented = context.panel->Present();
+    RecordNativeRasterFrame(context.gameplay, presented);
+    if (!presented)
         Fail("presentation failed");
     else
         ++context.presented;
+}
+
+rw::bool32 RenderRasterFast(rw::Raster *source, rw::int32 x, rw::int32 y)
+{
+    auto *destination = rw::Raster::getCurrentContext();
+    if (!context.rendering || CameraIsOffscreen(context.camera) ||
+        !context.panel->SupportsColorCopy() || !source || source->type != rw::Raster::CAMERA ||
+        source->width <= 0 || source->height <= 0 || !destination ||
+        destination->type != rw::Raster::CAMERATEXTURE)
+        return 0;
+    auto *camera = context.camera;
+    auto &panel = *context.panel;
+    const VkExtent2D extent = panel.Extent();
+    if (source->offsetX < 0 || source->offsetY < 0 ||
+        uint64_t(source->offsetX) + source->width > extent.width ||
+        uint64_t(source->offsetY) + source->height > extent.height)
+        return 0;
+    EndPass();
+    const VkRect2D region{{source->offsetX, source->offsetY},
+                          {uint32_t(source->width), uint32_t(source->height)}};
+    const VkResult result = CopyNativeCameraRaster(destination, panel.PhysicalDevice(), panel.Device(),
+        panel.Commands(), panel.ColorImage(), panel.Format(), VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+        region, {x, y});
+    BeginPass(camera, nullptr, 0, true);
+    return result == VK_SUCCESS;
 }
 
 void SetState(rw::int32 state, void *value)
@@ -230,7 +359,7 @@ void *GetState(rw::int32 state)
 void DrawIndexed(rw::PrimitiveType primitive, void *vertices, rw::int32 vertexCount,
                  void *indices, rw::int32 indexCount)
 {
-    if (context.failed || !context.rendering || !context.immediate ||
+    if (context.failed || !context.rendering || !context.immediate || CameraIsOffscreen(context.camera) ||
         !vertices || !indices || vertexCount <= 0 || indexCount < 3 ||
         vertexCount > std::numeric_limits<uint16_t>::max()) {
         Fail("this Im2D path requires a triangle mesh in an active camera");
@@ -281,6 +410,17 @@ void DrawIndexed(rw::PrimitiveType primitive, void *vertices, rw::int32 vertexCo
     ++context.texturedIm2D;
 }
 
+void DrawTriangle(void *vertices, rw::int32 vertexCount, rw::int32 a, rw::int32 b, rw::int32 c)
+{
+    if (a < 0 || b < 0 || c < 0 || a >= vertexCount || b >= vertexCount || c >= vertexCount ||
+        vertexCount > std::numeric_limits<uint16_t>::max()) {
+        Fail("Im2D triangle index exceeds its vertex range");
+        return;
+    }
+    uint16_t indices[] = {uint16_t(a), uint16_t(b), uint16_t(c)};
+    DrawIndexed(rw::PRIMTYPETRILIST, vertices, vertexCount, indices, 3);
+}
+
 void DrawPrimitive(rw::PrimitiveType primitive, void *vertices, rw::int32 vertexCount)
 {
     if (vertexCount <= 0 || vertexCount > std::numeric_limits<uint16_t>::max()) {
@@ -290,6 +430,32 @@ void DrawPrimitive(rw::PrimitiveType primitive, void *vertices, rw::int32 vertex
     std::vector<uint16_t> indices(static_cast<size_t>(vertexCount));
     std::iota(indices.begin(), indices.end(), uint16_t(0));
     DrawIndexed(primitive, vertices, vertexCount, indices.data(), vertexCount);
+}
+
+void DestroyProbeCamera(rw::Camera *camera)
+{
+    if (!camera)
+        return;
+    if (camera->zBuffer)
+        camera->zBuffer->destroy();
+    if (camera->frameBuffer)
+        camera->frameBuffer->destroy();
+    camera->destroy();
+}
+
+rw::Camera *CreateProbeCamera(rw::Frame *frame, VkExtent2D extent, rw::int32 rasterType)
+{
+    auto *camera = rw::Camera::create();
+    if (!camera)
+        return nullptr;
+    camera->setFrame(frame);
+    camera->frameBuffer = rw::Raster::create(extent.width, extent.height, 32, rasterType);
+    camera->zBuffer = rw::Raster::create(extent.width, extent.height, 0, rw::Raster::ZBUFFER);
+    if (!camera->frameBuffer || !camera->zBuffer) {
+        DestroyProbeCamera(camera);
+        return nullptr;
+    }
+    return camera;
 }
 
 rw::Atomic *CreateProbeAtomic(rw::Frame *frame)
@@ -345,24 +511,68 @@ rw::Atomic *CreateProbeAtomic(rw::Frame *frame)
 
 rw::Device nativeDevice = {
     -1.0f, 1.0f,
-    SetNativeWorldCamera,
-    [](rw::Camera *) {},
+    BeginCamera,
+    EndCamera,
     ClearCamera,
     ShowRaster,
-    [](rw::Raster *, rw::int32, rw::int32) -> rw::bool32 { Fail("raster blit is pending"); return 0; },
+    RenderRasterFast,
     SetState,
     GetState,
     [](void *, rw::int32, rw::int32, rw::int32) { Fail("Im2D lines are pending"); },
-    [](void *, rw::int32, rw::int32, rw::int32, rw::int32) { Fail("Im2D triangle helper is pending"); },
+    DrawTriangle,
     DrawPrimitive,
     DrawIndexed,
-    [](void *, rw::int32, rw::Matrix *, rw::uint32) { Fail("native Im3D is pending"); },
-    [](rw::PrimitiveType) {},
-    [](rw::PrimitiveType, void *, rw::int32) {},
-    []() {},
+    NativeIm3DTransform,
+    NativeIm3DRenderPrimitive,
+    NativeIm3DRenderIndexedPrimitive,
+    NativeIm3DEnd,
     System,
 };
 
+}
+
+VkExtent2D NativeRenderExtent()
+{
+    return context.renderExtent;
+}
+
+bool NativeRenderInverted()
+{
+    return CameraIsOffscreen(context.camera);
+}
+
+bool NativeGameRequested()
+{
+    const char *setting = std::getenv("RE3_NATIVE_VULKAN_GAME");
+    return setting && std::strcmp(setting, "1") == 0;
+}
+
+bool ConfigureNativeDevice()
+{
+    RegisterNativeRasterPlugin();
+    return rw::Engine::setDeviceOverride(&nativeDevice);
+}
+
+bool StartNativeGraphics()
+{
+    if (!NativeDeviceActive())
+        return false;
+    InstallNativeRasterDriver();
+    if (!OpenNativeWorld(*context.panel)) {
+        Fail("could not initialize native world pipelines");
+        return false;
+    }
+    if (!OpenNativeImmediate3D(*context.panel)) {
+        Fail("could not initialize native Im3D pipelines");
+        return false;
+    }
+    context.immediate = std::make_unique<Immediate>(*context.panel);
+    const char *shaderOverride = std::getenv("RE3_VK_SHADER_DIR");
+    const std::string shaderDir = shaderOverride && *shaderOverride ? shaderOverride : RE3_VK_SHADER_DIR;
+    if (!context.immediate->Open((shaderDir + "/im2d.vert.spv").c_str(),
+                                 (shaderDir + "/im2d.frag.spv").c_str(), true, {}, false, nullptr, true))
+        Fail("could not load the Im2D SPIR-V shaders");
+    return !context.failed;
 }
 
 bool NativeDeviceActive()
@@ -370,35 +580,31 @@ bool NativeDeviceActive()
     return context.panel && context.panel->Device();
 }
 
+bool NativeDeviceFailed()
+{
+    return context.failed;
+}
+
+void SetNativeGameplay(bool gameplay)
+{
+    SetNativeRasterTraceGameplay(gameplay);
+    context.gameplay = gameplay;
+}
+
 int RunNativeDeviceProbe(rw::EngineOpenParams &parameters)
 {
     if (!rw::Engine::init())
         return 1;
-    RegisterNativeRasterPlugin();
-    rw::Engine::setDeviceOverride(&nativeDevice);
-    const bool opened = rw::Engine::open(&parameters);
+    const bool opened = ConfigureNativeDevice() && rw::Engine::open(&parameters);
     const bool started = opened && rw::Engine::start();
     if (started) {
-        InstallNativeRasterDriver();
-        if (!OpenNativeWorld(*context.panel))
-            Fail("could not initialize native world pipelines");
-        rw::Camera *camera = rw::Camera::create();
+        StartNativeGraphics();
         rw::Frame *frame = rw::Frame::create();
         rw::Atomic *atomic = CreateProbeAtomic(frame);
-        const VkExtent2D extent = context.panel->Extent();
-        if (camera) {
-            camera->setFrame(frame);
-            camera->frameBuffer = rw::Raster::create(extent.width, extent.height, 32, rw::Raster::CAMERA);
-            camera->zBuffer = rw::Raster::create(extent.width, extent.height, 0, rw::Raster::ZBUFFER);
-        }
-        if (!camera || !frame || !atomic || !camera->frameBuffer || !camera->zBuffer)
+        rw::Camera *camera = CreateProbeCamera(frame, context.panel->Extent(), rw::Raster::CAMERA);
+        rw::Camera *offscreen = CreateProbeCamera(frame, {64, 64}, rw::Raster::CAMERATEXTURE);
+        if (!frame || !atomic || !camera || !offscreen)
             Fail("could not initialize the probe camera rasters");
-        context.immediate = std::make_unique<Immediate>(*context.panel);
-        const char *shaderOverride = std::getenv("RE3_VK_SHADER_DIR");
-        const std::string shaderDir = shaderOverride && *shaderOverride ? shaderOverride : RE3_VK_SHADER_DIR;
-        if (!context.immediate->Open((shaderDir + "/im2d.vert.spv").c_str(),
-                                     (shaderDir + "/im2d.frag.spv").c_str(), true, {}, false, nullptr, true))
-            Fail("could not load the Im2D SPIR-V shaders");
         rw::gl3::Im2DVertex vertices[3]{};
         constexpr float x[] = {320.0f, 450.0f, 190.0f};
         constexpr float y[] = {100.0f, 360.0f, 360.0f};
@@ -426,34 +632,46 @@ int RunNativeDeviceProbe(rw::EngineOpenParams &parameters)
                 else if (event.type == SDL_CONTROLLERBUTTONDOWN)
                     std::printf("SDL controller button %u\n", unsigned(event.cbutton.button));
             }
+            rw::RGBA offscreenColor{132, 200, 190, 255};
+            offscreen->clear(&offscreenColor, rw::Camera::CLEARIMAGE | rw::Camera::CLEARZ);
+            offscreen->beginUpdate();
+            if (!context.failed)
+                atomic->render();
+            offscreen->endUpdate();
             rw::RGBA background{uint8_t(i * 2), 38, 56, 255};
             camera->clear(&background, rw::Camera::CLEARIMAGE | rw::Camera::CLEARZ);
             camera->beginUpdate();
-            if (!context.failed)
+            if (!context.failed) {
                 atomic->render();
+                rw::gl3::Im3DVertex sprite[] = {
+                    {{-0.55f, 0.35f, 1.6f}, 210, 96, 10, 255, 0, 0},
+                    {{-0.52f, 0.55f, 1.6f}, 210, 96, 10, 255, 0, 0},
+                    {{-0.23f, 0.53f, 1.6f}, 210, 96, 10, 255, 0, 0},
+                };
+                rw::im3d::Transform(sprite, 3, nullptr, rw::im3d::EVERYTHING | rw::im3d::ALLOPAQUE);
+                rw::im3d::RenderPrimitive(rw::PRIMTYPETRILIST);
+                rw::im3d::End();
+            }
             if (!context.failed && (i & 1))
-                SetState(rw::TEXTURERASTER, atomic->geometry->matList.materials[0]->texture->raster);
+                SetState(rw::TEXTURERASTER, offscreen->frameBuffer);
             rw::im2d::RenderIndexedPrimitive(rw::PRIMTYPETRILIST, vertices, 3, indices, 3);
             SetState(rw::TEXTURERASTER, nullptr);
             camera->endUpdate();
             camera->showRaster(0);
         }
         const auto counts = GetNativeWorldProbeStats();
-        std::printf("Live RenderWare Vulkan draw counters: mesh=%u textured=%u im2d-textured=%u\n",
-                    unsigned(counts.meshDraws), unsigned(counts.texturedDraws), context.texturedIm2D);
-        if (!context.failed && (counts.meshDraws == 0 || counts.texturedDraws == 0 || context.texturedIm2D == 0))
-            Fail("the final frame did not record a textured world draw");
+        std::printf("Live RenderWare Vulkan draw counters: mesh=%u textured=%u im2d-textured=%u im3d=%u\n",
+                    unsigned(counts.meshDraws), unsigned(counts.texturedDraws), context.texturedIm2D,
+                    unsigned(counts.immediate3DDraws));
+        if (!context.failed && (counts.meshDraws == 0 || counts.texturedDraws == 0 ||
+            context.texturedIm2D == 0 || counts.immediate3DDraws == 0))
+            Fail("the final frame missed required world or immediate draws");
         if (controller)
             SDL_GameControllerClose(controller);
         if (atomic)
             atomic->destroy();
-        if (camera) {
-            if (camera->zBuffer)
-                camera->zBuffer->destroy();
-            if (camera->frameBuffer)
-                camera->frameBuffer->destroy();
-            camera->destroy();
-        }
+        DestroyProbeCamera(offscreen);
+        DestroyProbeCamera(camera);
         if (frame)
             frame->destroy();
         rw::Engine::stop();

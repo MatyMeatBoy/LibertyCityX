@@ -85,7 +85,7 @@ if(RE3_NATIVE_VULKAN)
     set(vulkan_shaders "${CMAKE_CURRENT_BINARY_DIR}/vulkan-shaders")
     set(librw_shaders "${RE3_LIBRW_SOURCE_DIR}/src/gl/shaders")
     set(game_shaders "${CMAKE_CURRENT_SOURCE_DIR}/extras/shaders")
-    set(vulkan_variants im2d default default-local-lights gta3-vehicle skin skin-local-lights gta3-world gta3-rim gta3-rim-skin gta3-gloss)
+    set(vulkan_variants im2d im3d default default-local-lights gta3-vehicle skin skin-local-lights gta3-world gta3-rim gta3-rim-skin gta3-gloss material-envmap material-envmap-local-lights)
     set(vulkan_outputs)
     set(vulkan_args)
     foreach(variant IN LISTS vulkan_variants)
@@ -98,7 +98,9 @@ if(RE3_NATIVE_VULKAN)
             "${librw_shaders}" "${vulkan_shaders}" --game-shader-dir "${game_shaders}"
             --compiler "${RE3_GLSLANG_VALIDATOR}" ${vulkan_args}
         DEPENDS "${vulkan_dir}/translate_librw_shaders.py" "${librw_shaders}/header.vert"
-            "${librw_shaders}/header.frag" "${librw_shaders}/im2d.vert" "${librw_shaders}/simple.frag"
+            "${librw_shaders}/header.frag" "${librw_shaders}/im2d.vert"
+            "${librw_shaders}/im3d.vert" "${librw_shaders}/simple.frag"
+            "${librw_shaders}/matfx_env.vert" "${librw_shaders}/matfx_env.frag"
             "${librw_shaders}/default.vert" "${librw_shaders}/skin.vert" "${game_shaders}/neoVehicle.vert" "${game_shaders}/neoVehicle.frag"
             "${game_shaders}/default_UV2.vert" "${game_shaders}/neoWorldIII.frag"
             "${game_shaders}/neoRim.vert" "${game_shaders}/neoRimSkin.vert"
@@ -107,11 +109,12 @@ if(RE3_NATIVE_VULKAN)
     add_custom_target(re3_native_vulkan_shaders DEPENDS ${vulkan_outputs})
     add_dependencies(${EXECUTABLE} re3_native_vulkan_shaders)
     target_sources(${EXECUTABLE} PRIVATE "${vulkan_dir}/Panel.cpp" "${vulkan_dir}/Immediate.cpp"
-        "${vulkan_dir}/Texture.cpp")
+        "${vulkan_dir}/Texture.cpp" "${vulkan_dir}/CameraRaster.cpp")
     target_include_directories(${EXECUTABLE} PRIVATE "${vulkan_dir}" "${CMAKE_CURRENT_SOURCE_DIR}/vulkan")
     target_compile_features(${EXECUTABLE} PRIVATE cxx_std_17)
     target_compile_definitions(${EXECUTABLE} PRIVATE RE3_NATIVE_VULKAN
         RE3_VK_SHADER_DIR="${vulkan_shaders}")
+    target_link_options(${EXECUTABLE} PRIVATE "LINKER:--as-needed")
     target_link_libraries(${EXECUTABLE} PRIVATE Vulkan::Vulkan)
 endif()
 

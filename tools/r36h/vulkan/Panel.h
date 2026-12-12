@@ -5,6 +5,10 @@
 #include <cstdint>
 #include <vector>
 
+#ifdef RE3_NATIVE_VULKAN
+struct SDL_Window;
+#endif
+
 namespace re3::vulkan {
 
 class Panel
@@ -16,6 +20,9 @@ public:
     Panel &operator=(const Panel &) = delete;
 
     bool Open(VkExtent2D requestedExtent, uint32_t refreshMilliHz);
+#ifdef RE3_NATIVE_VULKAN
+    bool OpenWindow(SDL_Window *window);
+#endif
     bool BeginFrame();
     bool Present();
     VkCommandBuffer AllocateSecondary();
@@ -26,6 +33,8 @@ public:
     VkQueue Queue() const { return queue; }
     uint32_t QueueFamily() const { return family; }
     VkCommandBuffer Commands() const { return commands; }
+    bool SupportsColorCopy() const { return canCopyColor; }
+    VkImage ColorImage() const { return images[imageIndex]; }
     VkImageView ColorView() const { return views[imageIndex]; }
     VkExtent2D Extent() const { return extent; }
     VkFormat Format() const { return format; }

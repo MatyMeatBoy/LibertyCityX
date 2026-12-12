@@ -90,7 +90,7 @@ if [[ ${RE3_ARM64_ACTIVE_UNIFORMS:-0} == 1 ]]; then
 fi
 if [[ ${RE3_ARM64_VAOS:-0} == 1 ]]; then
     if [[ $backend != sdl2 ]]; then
-        printf '%s\n' 'La variante VAO de diagnóstico requiere SDL2 y OpenGL ES 3.' >&2
+        printf '%s\n' 'La variante VAO de diagnÃ³stico requiere SDL2 y OpenGL ES 3.' >&2
         exit 2
     fi
     flags+=" -DRW_GL_USE_VAOS"
@@ -105,6 +105,8 @@ if [[ ${RE3_ARM64_NATIVE_VULKAN:-0} == 1 ]]; then
     patch --batch --forward --fuzz=0 -d "$librw_stage" -p1 < "$source_dir/tools/r36h/librw-native-atomic.patch"
     sed -i 's/\r$//' "$librw_stage/src/gl/gl3raster.cpp"
     patch --batch --forward --fuzz=0 -d "$librw_stage" -p1 < "$source_dir/tools/r36h/librw-native-raster.patch"
+    sed -i 's/\r$//' "$librw_stage/src/gl/gl3skin.cpp" "$librw_stage/src/gl/gl3matfx.cpp"
+    patch --batch --forward --fuzz=0 -d "$librw_stage" -p1 < "$source_dir/tools/r36h/librw-native-plugin-shaders.patch"
 fi
 
 cmake -S "$source_dir" -B "$build_dir" -G Ninja \
