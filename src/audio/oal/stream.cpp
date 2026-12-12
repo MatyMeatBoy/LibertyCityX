@@ -22,14 +22,16 @@
 
 #include <queue>
 #include <utility>
+#include <new>
+#include "MusicManager.h"
+#include "stream.h"
+#include "streamprobe.h"
 
 #ifdef MULTITHREADED_AUDIO
 #include <iostream>
 #include <thread>
 #include <mutex>
 #include <condition_variable>
-#include "MusicManager.h"
-#include "stream.h"
 
 std::thread	gAudioThread;
 std::mutex gAudioThreadQueueMutex;
@@ -37,8 +39,6 @@ std::condition_variable gAudioThreadCv;
 bool gAudioThreadTerm = false;
 std::queue<CStream*> gStreamsToProcess; // values are not unique, we will handle that ourself
 std::queue<std::pair<IDecoder*, void*>> gStreamsToClose;
-#else
-#include "stream.h"
 #endif
 
 #include "sampman.h"
@@ -997,7 +997,7 @@ CStream::BufferShouldBeFilledAndQueued(std::pair<ALuint, ALuint>* bufs)
 #endif
 	{
 		ALuint alBuffers[2] = {(*bufs).first, (*bufs).second}; // left - right
-		if (FillBuffer(alBuffers)) {
+		if (FillBuffer(alBuffers, DecoderProbeGeneration())) {
 			alSourceQueueBuffers(m_pAlSources[0], 1, &alBuffers[0]);
 			alSourceQueueBuffers(m_pAlSources[1], 1, &alBuffers[1]);
 			return true;
@@ -1097,10 +1097,11 @@ void audioFileOpsThread()
 			if (!stream->m_fillBuffers.empty()) {
 				lastBufAddr = &stream->m_fillBuffers.front();
 				buffers = *lastBufAddr;
+				const uint32 traceGeneration = stream->DecoderProbeGeneration();
 				lock.unlock();
 
 				ALuint alBuffers[2] = {buffers.first, buffers.second}; // left - right
-				bool filled = stream->FillBuffer(alBuffers);
+				bool filled = stream->FillBuffer(alBuffers, traceGeneration);
 				
 				lock.lock();
 			
@@ -1121,6 +1122,7 @@ void audioFileOpsThread()
 
 void CStream::Initialise()
 {
+	StreamQueueProbe::OpenTrace();
 #ifdef AUDIO_OAL_USE_MPG123
 	mpg123_init();
 #endif
@@ -1142,14 +1144,16 @@ void CStream::Terminate()
 	gAudioThreadCv.notify_one();
 	gAudioThread.join();
 #endif
+	StreamQueueProbe::CloseTrace();
 }
 
-CStream::CStream(ALuint *sources, ALuint (&buffers)[NUM_STREAMBUFFERS]) :
+CStream::CStream(ALuint *sources, ALuint (&buffers)[NUM_STREAMBUFFERS], int streamIndex) :
 	m_pAlSources(sources),
 	m_alBuffers(buffers),
 	m_pBuffer(nil),
 	m_bPaused(false),
 	m_bActive(false),
+	m_streamIndex(streamIndex),
 #ifdef MULTITHREADED_AUDIO
 	m_bIExist(false),
 	m_bDoSeek(false),
@@ -1244,6 +1248,7 @@ bool CStream::Open(const char* filename, uint32 overrideSampleRate)
 CStream::~CStream()
 {
 	assert(!IsOpened());
+	delete m_probe;
 }
 
 void CStream::Close()
@@ -1335,6 +1340,9 @@ void CStream::Pause()
 void CStream::SetPause(bool bPause)
 {
 	if ( !HasSource() ) return;
+	if (m_probe && m_bPaused != bPause)
+		m_probe->Reset(bPause ? StreamQueueProbe::Control::Pause : StreamQueueProbe::Control::Resume,
+		               MusicManager.m_nMusicMode);
 	if ( bPause )
 	{
 		Pause();
@@ -1392,7 +1400,11 @@ void CStream::SetPosMS(uint32 nPos)
 	
 #ifdef MULTITHREADED_AUDIO
 	std::lock_guard<std::mutex> lock(m_mutex);
+#endif
+	if (m_probe)
+		m_probe->Reset(StreamQueueProbe::Control::Seek, MusicManager.m_nMusicMode);
 
+#ifdef MULTITHREADED_AUDIO
 	std::queue<std::pair<ALuint, ALuint>>().swap(m_fillBuffers);
 	tsQueue<std::pair<ALuint, ALuint>>().swapNts(m_queueBuffers); // TSness not required, second thread always access it when stream mutex acquired
 
@@ -1435,7 +1447,12 @@ uint32 CStream::GetLengthMS()
 	return m_pSoundFile->GetLength();
 }
 
-bool CStream::FillBuffer(ALuint *alBuffer)
+uint32 CStream::DecoderProbeGeneration() const
+{
+	return m_probe ? m_probe->DecoderGeneration() : 0;
+}
+
+bool CStream::FillBuffer(ALuint *alBuffer, uint32 traceGeneration)
 {
 #ifndef MULTITHREADED_AUDIO
 	if ( !HasSource() )
@@ -1449,8 +1466,11 @@ bool CStream::FillBuffer(ALuint *alBuffer)
 #endif
 
 	uint32 size = m_pSoundFile->Decode(m_pBuffer);
-	if( size == 0 )
+	if( size == 0 ) {
+		if (traceGeneration)
+			m_probe->DecoderDrained(traceGeneration);
 		return false;
+	}
 
 	uint32 channelSize = size / m_pSoundFile->GetChannels();
 	
@@ -1488,7 +1508,7 @@ int32 CStream::FillBuffers()
 	int32 i = 0;
 	for ( i = 0; i < NUM_STREAMBUFFERS/2; i++ )
 	{
-		if ( !FillBuffer(&m_alBuffers[i*2]) )
+		if ( !FillBuffer(&m_alBuffers[i*2], DecoderProbeGeneration()) )
 			break;
 		alSourceQueueBuffers(m_pAlSources[0], 1, &m_alBuffers[i*2]);
 		alSourceQueueBuffers(m_pAlSources[1], 1, &m_alBuffers[i*2+1]);
@@ -1525,6 +1545,9 @@ bool CStream::Setup(bool imSureQueueIsEmpty, bool lock)
 			Stop();
 			ClearBuffers();
 		}
+		if (m_probe)
+			m_probe->Reset(m_bActive && imSureQueueIsEmpty && !m_bReset ? StreamQueueProbe::Control::Loop :
+			               StreamQueueProbe::Control::Seek, MusicManager.m_nMusicMode);
 #ifdef MULTITHREADED_AUDIO
 		if (MusicManager.m_nMusicMode == MUSICMODE_CUTSCENE) {
 			m_pSoundFile->Seek(0);
@@ -1571,6 +1594,8 @@ void CStream::SetPlay(bool state)
 			alSourcePlay(m_pAlSources[1]);
 
 		m_bActive = true;
+		if (m_probe && m_probe->ObserveAfterPlay())
+			m_probe->Observe(m_pAlSources, MusicManager.m_nMusicMode);
 	}
 	else
 	{
@@ -1596,12 +1621,18 @@ void CStream::Start()
 	std::lock_guard<std::mutex> lock(m_mutex);
 	tsQueue<std::pair<ALuint, ALuint>>().swapNts(m_queueBuffers); // TSness not required, second thread always access it when stream mutex acquired
 #endif
+	if (!m_probe && StreamQueueProbe::TraceEnabled())
+		m_probe = new (std::nothrow) StreamQueueProbe(m_streamIndex);
+	if (m_probe)
+		m_probe->Reset(StreamQueueProbe::Control::Start, MusicManager.m_nMusicMode);
 	BuffersShouldBeFilled();
 }
 
 void CStream::Stop()
 {
 	if ( !HasSource() ) return;
+	if (m_probe && m_bActive && !m_bReset)
+		m_probe->Reset(StreamQueueProbe::Control::Stop, MusicManager.m_nMusicMode);
 	SetPlay(false);
 }
 
@@ -1618,7 +1649,9 @@ void CStream::Update()
 	
 	if ( !m_bPaused )
 	{
-		
+		if (m_probe && m_bActive)
+			m_probe->Observe(m_pAlSources, MusicManager.m_nMusicMode);
+
 		bool buffersQueuedAndStarted = false;
 		bool buffersQueuedButNotStarted = false;
 #ifdef MULTITHREADED_AUDIO
@@ -1749,6 +1782,8 @@ void CStream::ProviderTerm()
 	std::queue<std::pair<ALuint, ALuint>>().swap(m_fillBuffers);
 	tsQueue<std::pair<ALuint, ALuint>>().swapNts(m_queueBuffers); // stream mutex is already acquired, thus Nts variant
 #endif
+	if (m_probe && m_bActive)
+		m_probe->Reset(StreamQueueProbe::Control::ProviderReset, MusicManager.m_nMusicMode);
 	m_bReset = true;
 	m_nPosBeforeReset = GetPosMS();
 

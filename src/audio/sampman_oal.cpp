@@ -737,7 +737,7 @@ cSampleManager::Initialise(void)
 	EFXInit();
 
 	for(int i = 0; i < MAX_STREAMS; i++)
-		aStream[i] = new CStream(ALStreamSources[i], ALStreamBuffers[i]);
+		aStream[i] = new CStream(ALStreamSources[i], ALStreamBuffers[i], i);
 
 	CStream::Initialise();
 

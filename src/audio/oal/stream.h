@@ -2,6 +2,11 @@
 
 #ifdef AUDIO_OAL
 #include <AL/al.h>
+#ifdef MULTITHREADED_AUDIO
+#include <mutex>
+#include <queue>
+#include <utility>
+#endif
 
 #define NUM_STREAMBUFFERS 8
 
@@ -113,6 +118,8 @@ public:
 	mutable std::mutex m_mutex;
 };
 #endif
+class StreamQueueProbe;
+
 class CStream
 {
 	char     m_aFilename[128];
@@ -121,6 +128,8 @@ class CStream
 	
 	bool     m_bPaused;
 	bool     m_bActive;
+	int      m_streamIndex;
+	StreamQueueProbe *m_probe = nullptr;
 	
 public:
 #ifdef MULTITHREADED_AUDIO
@@ -157,14 +166,15 @@ public:
 	void   Pause();
 	void   SetPlay(bool state);
 	
-	bool   FillBuffer(ALuint *alBuffer);
+	uint32 DecoderProbeGeneration() const;
+	bool   FillBuffer(ALuint *alBuffer, uint32 traceGeneration);
 	int32	FillBuffers();
 	void   ClearBuffers();
 //public:
 	static void Initialise();
 	static void Terminate();
 	
-	CStream(ALuint *sources, ALuint (&buffers)[NUM_STREAMBUFFERS]);
+	CStream(ALuint *sources, ALuint (&buffers)[NUM_STREAMBUFFERS], int streamIndex);
 	~CStream();
 	void   Delete();
 	bool   Open(const char *filename, uint32 overrideSampleRate = 32000);
