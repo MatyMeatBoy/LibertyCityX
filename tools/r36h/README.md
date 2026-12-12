@@ -37,7 +37,18 @@ python3 tools/r36h/summarize_swap.py /ruta/privada/de/traza.csv \
 
 Los tiempos son desde la carga de la sonda. La cabecera conserva el origen en nanosegundos de `CLOCK_MONOTONIC`, que permite alinear marcas externas del mismo reloj. El ejemplo de ventana usa valores ilustrativos. La métrica principal es la cadencia de retornos de swap, incluidos p95, p99 y peores intervalos. Para acreditar cuadros únicos visibles hacen falta confirmaciones de presentación DRM y, si el backend puede repetir imágenes, evidencia de contenido. El tiempo dentro de swap puede incluir cola o sincronización del driver. Medir GPU y reloj lógico por sus propios contadores.
 
-## Auditoría del reloj
+## Criterios de salida para Vulkan
+
+La edición final de R36H/R36S debe arrancar desde Ports con Vulkan activo. Mantener el ejecutable GLES de referencia para las comparaciones locales. La prueba `--vulkan-device-probe` comprueba el arranque y la presentación a través de `rw::Device`. Para validar el juego completo, arrancar sin esa opción y comprobar la API efectiva en el registro.
+
+| Área | Comprobación en el ejecutable de juego |
+| --- | --- |
+| Recursos y streaming | Cargar Portland desde una partida, cruzar límites de streaming, volver a la zona inicial y repetir. Revisar reutilización de texturas, picos de subida, memoria y liberación segura. |
+| Render de juego | Comparar terreno, edificios, vehículos con reflejos, peatones animados, transparencias, clima nocturno, HUD, menús y transiciones. Incluir cambios de cámara y de estado durante el recorrido. |
+| Ritmo e interacción | Comparar posición, velocidad, colisiones, cámara y eventos de misión con entrada y estado inicial equivalentes a 30 y 60. Comprobar radio, efectos, mando y recuperación de la partida. |
+| Cadencia en hardware | Medir arranque y juego por separado a 640 × 480 y 59,94 Hz. En cada recorrido registrar p95, p99, peor cuadro y cadencia de presentación, junto con CPU, GPU, streaming y esperas de cola. Restaurar el modo previo al terminar. |
+
+## Auditoría del reloj de juego
 
 | Contrato | Ruta observada | Prueba a igualdad de tiempo e input |
 | --- | --- | --- |
