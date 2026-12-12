@@ -30,6 +30,12 @@ struct TextureSource {
 VkResult CreateTextureSampler(VkDevice device, uint32_t filterAddressing,
                               uint32_t levelCount, VkSampler *sampler);
 
+struct TextureUploadTimes {
+    uint64_t imageSetupNs = 0;
+    uint64_t stagingAllocationNs = 0;
+    uint64_t stagingWriteNs = 0;
+};
+
 // Owns the upload buffer. Destroy it only after the command buffer submission retires.
 class TextureStaging {
 public:
@@ -38,12 +44,16 @@ public:
     TextureStaging(const TextureStaging &) = delete;
     TextureStaging &operator=(const TextureStaging &) = delete;
     void Reset();
+    VkDeviceSize UploadBytes() const { return uploadBytes; }
+    VkDeviceSize AllocatedBytes() const { return allocatedBytes; }
 
 private:
     friend class Texture;
     VkDevice device = VK_NULL_HANDLE;
     VkBuffer buffer = VK_NULL_HANDLE;
     VkDeviceMemory memory = VK_NULL_HANDLE;
+    VkDeviceSize uploadBytes = 0;
+    VkDeviceSize allocatedBytes = 0;
 };
 
 class Texture {
@@ -56,7 +66,8 @@ public:
     // Records on a graphics command buffer, outside rendering. Inputs can be freed on return.
     // Use a fresh texture and staging object, and submit on the graphics queue that samples it.
     VkResult Upload(VkPhysicalDevice physical, VkDevice device, VkCommandBuffer commands,
-                    const TextureSource &source, TextureStaging &staging);
+                    const TextureSource &source, TextureStaging &staging,
+                    TextureUploadTimes *times = nullptr);
     VkDescriptorImageInfo Descriptor() const;
     uint32_t LevelCount() const { return levelCount; }
     // Previously recorded uses must have retired before reset.

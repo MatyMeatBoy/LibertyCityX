@@ -15,6 +15,10 @@ void InstallNativeRasterDriver();
 // The one-frame-in-flight caller must wait for its previous submission first.
 // Record transfers before rendering. Resources remain resident through the next fence.
 VkResult UploadNativeRasters(VkPhysicalDevice physical, VkDevice device, VkCommandBuffer commands);
+// Call after presenting. RE3_VK_RASTER_TRACE controls collection.
+void RecordNativeRasterFrame(bool gameplay, bool presented);
+// Call before dispatching a new game phase so pending uploads stay in the old phase.
+void SetNativeRasterTraceGameplay(bool gameplay);
 bool ResolveNativeRaster(rw::Texture *texture, VkDescriptorImageInfo &descriptor, bool &hasAlpha);
 bool ResolveNativeRaster(rw::Raster *raster, uint32_t filterAddressing,
                          VkDescriptorImageInfo &descriptor, bool &hasAlpha);

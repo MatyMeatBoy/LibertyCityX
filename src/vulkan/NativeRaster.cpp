@@ -7,12 +7,16 @@
 #include "Texture.h"
 
 #include <algorithm>
+#include <cinttypes>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <map>
 #include <memory>
 #include <unordered_map>
 #include <vector>
+#include <time.h>
 
 namespace re3::vulkan {
 namespace {
@@ -45,6 +49,145 @@ std::map<std::pair<uint32_t, uint32_t>, VkSampler> samplers;
 VkDevice samplerDevice = VK_NULL_HANDLE;
 rw::bool32 palettedD3D8Rasters = 1;
 bool installed = false;
+
+uint64_t RasterTimeNs()
+{
+    timespec ts{};
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return uint64_t(ts.tv_sec) * 1000000000 + uint64_t(ts.tv_nsec);
+}
+
+struct RasterCounters
+{
+    uint64_t fromImageNs = 0;
+    uint64_t imagesWritten = 0;
+    uint64_t uploadNs = 0;
+    uint64_t imageSetupNs = 0;
+    uint64_t stagingAllocationNs = 0;
+    uint64_t stagingWriteNs = 0;
+    uint64_t texturesUploaded = 0;
+    uint64_t textureLevels = 0;
+    uint64_t bytesUploaded = 0;
+    uint64_t stagingPeakBytes = 0;
+    uint64_t retireNs = 0;
+    uint64_t stagingRetiredBytes = 0;
+    uint64_t stagingRetiredCount = 0;
+    uint64_t rastersRetired = 0;
+    uint64_t cameraPrepareNs = 0;
+    uint64_t cameraAllocations = 0;
+    uint64_t cameraCopyNs = 0;
+    uint64_t cameraCopies = 0;
+    uint64_t cameraCopyPixels = 0;
+    uint64_t uploadErrors = 0;
+};
+
+struct RasterSample
+{
+    RasterCounters counters;
+    uint64_t endNs;
+    bool gameplay;
+    bool presented;
+};
+
+struct RasterTrace
+{
+    static constexpr size_t Capacity = 18000;
+    const char *path = nullptr;
+    RasterCounters pending;
+    std::vector<RasterSample> samples;
+    size_t dropped = 0;
+    bool gameplay = false;
+    uint64_t stagingInFlightBytes = 0;
+
+    void Open()
+    {
+        path = std::getenv("RE3_VK_RASTER_TRACE");
+        if (path && !*path)
+            path = nullptr;
+        if (path)
+            samples.reserve(Capacity);
+    }
+
+    bool HasPending() const
+    {
+        return pending.fromImageNs || pending.uploadNs || pending.cameraPrepareNs || pending.cameraCopyNs;
+    }
+
+    void Frame(bool presented)
+    {
+        if (samples.size() == Capacity)
+            ++dropped;
+        else
+            samples.push_back({pending, RasterTimeNs(), gameplay, presented});
+        pending = {};
+    }
+
+    void Close()
+    {
+        if (!path)
+            return;
+        if (HasPending())
+            Frame(false);
+        FILE *file = std::fopen(path, "wx");
+        if (!file) {
+            std::perror("RE3_VK_RASTER_TRACE");
+        } else {
+            std::fputs("# re3 Vulkan raster trace v1\n"
+                       "sample,end_ns,phase,presented,from_image_ns,images_written,upload_ns,image_setup_ns,"
+                       "staging_allocation_ns,staging_write_ns,textures_uploaded,"
+                       "texture_levels,bytes_uploaded,staging_peak_bytes,retire_ns,staging_retired_bytes,"
+                       "staging_retired_count,rasters_retired,camera_prepare_ns,"
+                       "camera_allocations,camera_copy_ns,camera_copies,camera_copy_pixels,upload_errors\n", file);
+            for (size_t i = 0; i < samples.size(); ++i) {
+                const auto &s = samples[i];
+                const auto &c = s.counters;
+                std::fprintf(file, "%zu,%" PRIu64 ",%s,%d,%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64
+                             ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64
+                             ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64
+                             ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 "\n",
+                             i, s.endNs, s.gameplay ? "play" : "startup", s.presented,
+                             c.fromImageNs, c.imagesWritten, c.uploadNs, c.imageSetupNs, c.stagingAllocationNs,
+                             c.stagingWriteNs, c.texturesUploaded, c.textureLevels,
+                             c.bytesUploaded, c.stagingPeakBytes, c.retireNs, c.stagingRetiredBytes,
+                             c.stagingRetiredCount, c.rastersRetired, c.cameraPrepareNs, c.cameraAllocations,
+                             c.cameraCopyNs, c.cameraCopies, c.cameraCopyPixels, c.uploadErrors);
+            }
+            std::fprintf(file, "# samples=%zu dropped=%zu\n", samples.size(), dropped);
+            if (std::ferror(file))
+                std::fputs("RE3_VK_RASTER_TRACE: write failed\n", stderr);
+            if (std::fclose(file) != 0)
+                std::perror("RE3_VK_RASTER_TRACE");
+        }
+        path = nullptr;
+        samples.clear();
+        pending = {};
+        dropped = 0;
+        gameplay = false;
+        stagingInFlightBytes = 0;
+    }
+};
+
+RasterTrace trace;
+
+class RasterTimer
+{
+public:
+    explicit RasterTimer(uint64_t &total) : target(trace.path ? &total : nullptr)
+    {
+        if (target)
+            start = RasterTimeNs();
+    }
+
+    ~RasterTimer()
+    {
+        if (target)
+            *target += RasterTimeNs() - start;
+    }
+
+private:
+    uint64_t *target;
+    uint64_t start = 0;
+};
 
 void *DestroyRaster(void *object, rw::int32, rw::int32)
 {
@@ -188,6 +331,7 @@ rw::bool32 FindRasterFormat(rw::Image *image, rw::int32 type, rw::int32 *width,
 
 rw::bool32 FromImage(Raster *raster, rw::Image *image)
 {
+    RasterTimer measure(trace.pending.fromImageNs);
     if (!SupportedImage(image) || image->width != raster->width || image->height != raster->height)
         return 0;
     const bool acquire = raster->pixels == nullptr;
@@ -214,6 +358,8 @@ rw::bool32 FromImage(Raster *raster, rw::Image *image)
     }
     if (acquire)
         UnlockRaster(raster, 0);
+    if (trace.path)
+        ++trace.pending.imagesWritten;
     return 1;
 }
 
@@ -256,6 +402,8 @@ VkResult FindCameraRaster(Raster *raster, VkPhysicalDevice physical, VkDevice de
         if (result != VK_SUCCESS)
             return result;
         data.camera = std::move(opened);
+        if (trace.path)
+            ++trace.pending.cameraAllocations;
     }
     camera = data.camera.get();
     return camera->Format() == format ? VK_SUCCESS : VK_ERROR_FORMAT_NOT_SUPPORTED;
@@ -265,6 +413,7 @@ VkResult FindCameraRaster(Raster *raster, VkPhysicalDevice physical, VkDevice de
 
 void RegisterNativeRasterPlugin()
 {
+    trace.Open();
     constexpr rw::uint32 NativeRasterPlugin = 0x52333656;
     Raster::registerPlugin(0, NativeRasterPlugin, nullptr, DestroyRaster, nullptr);
 }
@@ -291,9 +440,19 @@ void InstallNativeRasterDriver()
 
 VkResult UploadNativeRasters(VkPhysicalDevice physical, VkDevice device, VkCommandBuffer commands)
 {
-    staging.clear();
-    retired.clear();
-    retiredCameras.clear();
+    {
+        RasterTimer measure(trace.pending.retireNs);
+        if (trace.path) {
+            trace.pending.stagingRetiredBytes += trace.stagingInFlightBytes;
+            trace.pending.stagingRetiredCount += staging.size();
+            trace.pending.rastersRetired += retired.size() + retiredCameras.size();
+            trace.stagingInFlightBytes = 0;
+        }
+        staging.clear();
+        retired.clear();
+        retiredCameras.clear();
+    }
+    RasterTimer measure(trace.pending.uploadNs);
     samplerDevice = device;
     for (auto &entry : rasters) {
         auto &data = entry.second;
@@ -311,15 +470,47 @@ VkResult UploadNativeRasters(VkPhysicalDevice physical, VkDevice device, VkComma
                                  (entry.first->format & Raster::AUTOMIPMAP);
         auto texture = std::make_unique<Texture>();
         auto upload = std::make_unique<TextureStaging>();
-        const VkResult result = texture->Upload(physical, device, commands, source, *upload);
-        if (result != VK_SUCCESS)
+        TextureUploadTimes times;
+        const VkResult result = texture->Upload(physical, device, commands, source, *upload,
+                                                trace.path ? &times : nullptr);
+        if (result != VK_SUCCESS) {
+            if (trace.path)
+                ++trace.pending.uploadErrors;
             return result;
+        }
+        if (trace.path) {
+            trace.pending.imageSetupNs += times.imageSetupNs;
+            trace.pending.stagingAllocationNs += times.stagingAllocationNs;
+            trace.pending.stagingWriteNs += times.stagingWriteNs;
+            ++trace.pending.texturesUploaded;
+            trace.pending.textureLevels += texture->LevelCount();
+            trace.pending.bytesUploaded += upload->UploadBytes();
+            trace.stagingInFlightBytes += upload->AllocatedBytes();
+            trace.pending.stagingPeakBytes = std::max(trace.pending.stagingPeakBytes, trace.stagingInFlightBytes);
+        }
         data.gpu = std::move(texture);
         data.gpuAlpha = data.alpha;
         data.dirty = false;
         staging.push_back(std::move(upload));
     }
     return VK_SUCCESS;
+}
+
+void RecordNativeRasterFrame(bool gameplay, bool presented)
+{
+    if (trace.path) {
+        trace.gameplay = gameplay;
+        trace.Frame(presented);
+    }
+}
+
+void SetNativeRasterTraceGameplay(bool gameplay)
+{
+    if (trace.path && gameplay != trace.gameplay) {
+        if (trace.HasPending())
+            trace.Frame(false);
+        trace.gameplay = gameplay;
+    }
 }
 
 bool ResolveNativeRaster(rw::Texture *texture, VkDescriptorImageInfo &descriptor, bool &hasAlpha)
@@ -362,6 +553,7 @@ bool ResolveNativeRaster(rw::Raster *raster, uint32_t filterAddressing,
 VkResult PrepareNativeCameraRaster(rw::Raster *raster, VkPhysicalDevice physical, VkDevice device,
                                    VkCommandBuffer commands, VkFormat format, VkImageView &view)
 {
+    RasterTimer measure(trace.pending.cameraPrepareNs);
     CameraRaster *camera = nullptr;
     const VkResult result = FindCameraRaster(raster, physical, device, format, camera);
     if (result != VK_SUCCESS)
@@ -386,6 +578,7 @@ VkResult CopyNativeCameraRaster(rw::Raster *destination, VkPhysicalDevice physic
                                 VkImageLayout sourceLayout, VkRect2D sourceRect,
                                 VkOffset2D destinationOffset)
 {
+    RasterTimer measure(trace.pending.cameraCopyNs);
     if (!destination || destination->type != Raster::CAMERATEXTURE || destinationOffset.y < 0)
         return VK_ERROR_INITIALIZATION_FAILED;
     if (destination->parent != destination)
@@ -398,7 +591,13 @@ VkResult CopyNativeCameraRaster(rw::Raster *destination, VkPhysicalDevice physic
     const VkResult result = FindCameraRaster(destination, physical, device, sourceFormat, camera);
     if (result != VK_SUCCESS)
         return result;
-    return camera->CopyColor(commands, source, sourceFormat, sourceLayout, sourceRect, destinationOffset, true);
+    const VkResult copy = camera->CopyColor(commands, source, sourceFormat, sourceLayout,
+                                            sourceRect, destinationOffset, true);
+    if (trace.path && copy == VK_SUCCESS) {
+        ++trace.pending.cameraCopies;
+        trace.pending.cameraCopyPixels += uint64_t(sourceRect.extent.width) * sourceRect.extent.height;
+    }
+    return copy;
 }
 
 void ReleaseNativeRasters()
@@ -419,6 +618,7 @@ void ReleaseNativeRasters()
         vkDestroySampler(samplerDevice, sample.second, nullptr);
     samplers.clear();
     samplerDevice = VK_NULL_HANDLE;
+    trace.Close();
 }
 
 } // namespace re3::vulkan

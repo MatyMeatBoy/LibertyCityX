@@ -1,6 +1,7 @@
 #include "Texture.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstring>
 #include <limits>
 
@@ -182,6 +183,7 @@ void TextureStaging::Reset()
     buffer = VK_NULL_HANDLE;
     memory = VK_NULL_HANDLE;
     device = VK_NULL_HANDLE;
+    uploadBytes = allocatedBytes = 0;
 }
 
 Texture::~Texture() { Reset(); }
@@ -205,7 +207,7 @@ void Texture::Reset()
 }
 
 VkResult Texture::Upload(VkPhysicalDevice physical, VkDevice target, VkCommandBuffer commands,
-                         const TextureSource &source, TextureStaging &staging)
+                         const TextureSource &source, TextureStaging &staging, TextureUploadTimes *times)
 {
     if (!physical || !target || !commands || device || staging.device || !source.extent.width ||
         !source.extent.height || source.levels.empty())
@@ -233,6 +235,14 @@ VkResult Texture::Upload(VkPhysicalDevice physical, VkDevice target, VkCommandBu
     size_t bytes = 0;
     if (!SetupCopies(source, copies, bytes))
         return VK_ERROR_INITIALIZATION_FAILED;
+
+    using Clock = std::chrono::steady_clock;
+    auto phaseBegin = times ? Clock::now() : Clock::time_point{};
+    const auto finishPhase = [&phaseBegin](uint64_t &duration) {
+        const auto end = Clock::now();
+        duration = std::chrono::duration_cast<std::chrono::nanoseconds>(end - phaseBegin).count();
+        phaseBegin = end;
+    };
 
     Texture fresh;
     TextureStaging pending;
@@ -278,6 +288,8 @@ VkResult Texture::Upload(VkPhysicalDevice physical, VkDevice target, VkCommandBu
     result = CreateTextureSampler(target, source.filterAddressing, count, &fresh.sampler);
     if (result != VK_SUCCESS)
         return result;
+    if (times)
+        finishPhase(times->imageSetupNs);
 
     VkBufferCreateInfo bufferInfo{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
     bufferInfo.size = bytes;
@@ -300,6 +312,8 @@ VkResult Texture::Upload(VkPhysicalDevice physical, VkDevice target, VkCommandBu
         result = vkMapMemory(target, pending.memory, 0, VK_WHOLE_SIZE, 0, &mapped);
     if (result != VK_SUCCESS)
         return result;
+    if (times)
+        finishPhase(times->stagingAllocationNs);
     for (uint32_t level = 0; level < copies.size(); ++level) {
         const auto &copy = copies[level];
         if (!ConvertMip(source, level, copy.imageExtent, static_cast<uint8_t *>(mapped) + copy.bufferOffset)) {
@@ -317,6 +331,8 @@ VkResult Texture::Upload(VkPhysicalDevice physical, VkDevice target, VkCommandBu
     vkUnmapMemory(target, pending.memory);
     if (result != VK_SUCCESS)
         return result;
+    if (times)
+        finishPhase(times->stagingWriteNs);
 
     Barrier(commands, fresh.image, 0, count, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
             VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, VK_ACCESS_TRANSFER_WRITE_BIT);
@@ -336,6 +352,8 @@ VkResult Texture::Upload(VkPhysicalDevice physical, VkDevice target, VkCommandBu
     std::swap(staging.device, pending.device);
     std::swap(staging.buffer, pending.buffer);
     std::swap(staging.memory, pending.memory);
+    staging.uploadBytes = bytes;
+    staging.allocatedBytes = requirement.size;
     return VK_SUCCESS;
 }
 
