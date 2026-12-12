@@ -37,6 +37,21 @@ static const struct RouteEvent drive[] = {
     {30000, 0, SDL_QUIT},
 };
 
+static Uint32 play_delay_ms(void)
+{
+    const char *value = getenv("RE3_PORTLAND_PLAY_DELAY_MS");
+    if (!value)
+        return 0;
+
+    char *end;
+    const unsigned long delay = strtoul(value, &end, 10);
+    if (end == value || *end || delay > 20000) {
+        fputs("portland_start: expected RE3_PORTLAND_PLAY_DELAY_MS in 0..20000\n", stderr);
+        abort();
+    }
+    return (Uint32)delay;
+}
+
 static void capture(SDL_Window *window, const char *path)
 {
     enum { PACK_ALIGNMENT = 0x0d05, RGBA = 0x1908, UNSIGNED_BYTE = 0x1401 };
@@ -94,6 +109,7 @@ void SDL_GL_SwapWindow(SDL_Window *window)
     static void (*swap)(SDL_Window *);
     static size_t index;
     static Uint32 start;
+    static Uint32 play_delay;
     static const struct RouteEvent *play;
     static size_t count;
     static const char *capture_path;
@@ -102,20 +118,22 @@ void SDL_GL_SwapWindow(SDL_Window *window)
         if (!swap)
             abort();
         start = SDL_GetTicks();
+        play_delay = play_delay_ms();
         play = getenv("RE3_PORTLAND_DRIVE") ? drive : walk;
         count = SDL_arraysize(intro) + (play == drive ? SDL_arraysize(drive) : SDL_arraysize(walk));
         capture_path = getenv("RE3_CAPTURE_PATH");
     }
-    if (capture_path && *capture_path && SDL_GetTicks() - start >= 24000) {
+    if (capture_path && *capture_path && SDL_GetTicks() - start >= 24000 + play_delay) {
         capture(window, capture_path);
         capture_path = NULL;
     }
     swap(window);
     if (index == count)
         return;
-    const struct RouteEvent *next = index < SDL_arraysize(intro)
+    const int in_intro = index < SDL_arraysize(intro);
+    const struct RouteEvent *next = in_intro
         ? &intro[index] : &play[index - SDL_arraysize(intro)];
-    if (SDL_GetTicks() - start < next->ms)
+    if (SDL_GetTicks() - start < next->ms + (in_intro ? 0 : play_delay))
         return;
 
     const Uint32 type = next->type;
