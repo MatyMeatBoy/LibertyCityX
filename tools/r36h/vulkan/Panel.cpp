@@ -380,7 +380,7 @@ bool Panel::BeginFrame()
     return true;
 }
 
-bool Panel::CopyColorSamples(VkBuffer destination, VkDeviceSize offset)
+bool Panel::CopyColorSamples(VkBuffer destination, VkDeviceSize offset, VkOffset2D sample)
 {
     if (!canCopyColor)
         return false;
@@ -394,7 +394,7 @@ bool Panel::CopyColorSamples(VkBuffer destination, VkDeviceSize offset)
     }
     pixels[0].bufferOffset = offset;
     pixels[1].bufferOffset = offset + 4;
-    pixels[1].imageOffset = {int32_t(extent.width / 2), int32_t(extent.height / 2), 0};
+    pixels[1].imageOffset = {sample.x, sample.y, 0};
     vkCmdCopyImageToBuffer(commands, images[imageIndex], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, destination, 2, pixels);
     VkMemoryBarrier barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
     barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;

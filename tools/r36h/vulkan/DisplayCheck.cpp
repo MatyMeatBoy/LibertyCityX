@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <cmath>
 #include <fstream>
 #include <vector>
 
@@ -16,12 +17,23 @@ struct Batch {
     std::vector<uint16_t> indices;
 };
 
-bool LoadCapture(const char *path, std::vector<Batch> &batches)
+constexpr unsigned char CameraCaptureMagic[] = {'R', 'E', '3', 'I', 'M', '3', 'D', 1};
+
+bool LoadCapture(const char *path, std::vector<Batch> &batches, float (&matrices)[48], bool &capturedCamera)
 {
     using namespace re3::vulkan;
     std::ifstream file(path, std::ios::binary);
     char magic[sizeof(ImmediateCaptureMagic)];
-    if (!file.read(magic, sizeof(magic)) || std::memcmp(magic, ImmediateCaptureMagic, sizeof(magic)) != 0)
+    if (!file.read(magic, sizeof(magic)))
+        return false;
+    capturedCamera = std::memcmp(magic, CameraCaptureMagic, sizeof(magic)) == 0;
+    if (capturedCamera) {
+        if (!file.read(reinterpret_cast<char *>(matrices), sizeof(matrices)))
+            return false;
+        for (const float value : matrices)
+            if (!std::isfinite(value))
+                return false;
+    } else if (std::memcmp(magic, ImmediateCaptureMagic, sizeof(magic)) != 0)
         return false;
     while (file.peek() != std::char_traits<char>::eof()) {
         ImmediateCaptureBatch sizes;
@@ -43,7 +55,8 @@ bool LoadCapture(const char *path, std::vector<Batch> &batches)
     return !batches.empty();
 }
 
-bool CheckDisplay(const char *vertexSpv, const char *fragmentSpv, const std::vector<Batch> &batches)
+bool CheckDisplay(const char *vertexSpv, const char *fragmentSpv, const std::vector<Batch> &batches,
+                  const float *camera)
 {
     re3::vulkan::Panel panel;
     if (!panel.Open({640, 480}, 59936))
@@ -51,13 +64,13 @@ bool CheckDisplay(const char *vertexSpv, const char *fragmentSpv, const std::vec
     re3::vulkan::Immediate immediate(panel);
     const bool checkDepth = !batches.empty() && std::getenv("RE3_VK_CHECK_DEPTH");
     const bool checkTexture = !batches.empty() && std::getenv("RE3_VK_CHECK_TEXTURE");
-    const bool replaySpatial = !batches.empty() && std::getenv("RE3_VK_REPLAY_IM3D");
+    const bool replaySpatial = camera || (!batches.empty() && std::getenv("RE3_VK_REPLAY_IM3D"));
     constexpr uint8_t texels[] = {
         255, 255, 255, 255, 0, 255, 0, 255,
         0, 255, 0, 255, 0, 255, 0, 255,
     };
     if (vertexSpv && !immediate.Open(vertexSpv, fragmentSpv, checkDepth || replaySpatial,
-                                    checkTexture ? texels : nullptr, {2, 2}, replaySpatial))
+                                    checkTexture ? texels : nullptr, {2, 2}, replaySpatial, camera))
         return false;
     auto farBatches = checkDepth ? batches : std::vector<Batch>{};
     for (auto &batch : farBatches)
@@ -68,6 +81,17 @@ bool CheckDisplay(const char *vertexSpv, const char *fragmentSpv, const std::vec
         }
 
     const auto extent = panel.Extent();
+    VkOffset2D sample{int32_t(extent.width / 2), int32_t(extent.height / 2)};
+    if (const char *requested = std::getenv("RE3_VK_SAMPLE")) {
+        int x, y;
+        char extra;
+        if (std::sscanf(requested, "%d,%d%c", &x, &y, &extra) != 2 || x < 0 || y < 0 ||
+            unsigned(x) >= extent.width || unsigned(y) >= extent.height) {
+            std::fputs("RE3_VK_SAMPLE must be a pixel x,y inside the panel\n", stderr);
+            return false;
+        }
+        sample = {x, y};
+    }
     constexpr unsigned frameCount = 90;
     bool sampledColor = false;
     for (unsigned frame = 0; frame < frameCount; ++frame) {
@@ -129,7 +153,7 @@ bool CheckDisplay(const char *vertexSpv, const char *fragmentSpv, const std::vec
         }
         vkCmdEndRendering(panel.Commands());
         if (!batches.empty() && frame + 1 == frameCount)
-            sampledColor = immediate.SampleColor();
+            sampledColor = immediate.SampleColor(sample);
         if (!panel.Present() || !drew)
             return false;
     }
@@ -142,7 +166,7 @@ bool CheckDisplay(const char *vertexSpv, const char *fragmentSpv, const std::vec
         std::puts("Depth check drew the opaque blue copies after the captured geometry");
     if (checkTexture)
         std::puts("Texture check sampled the uploaded 2x2 RGBA image");
-    if (sampledColor && !immediate.PrintColorSamples())
+    if (sampledColor && !immediate.PrintColorSamples(sample))
         return false;
     return true;
 }
@@ -156,7 +180,9 @@ int main(int argc, char **argv)
         return 2;
     }
     std::vector<Batch> batches;
-    if (argc == 4 && !LoadCapture(argv[3], batches)) {
+    float matrices[48]{};
+    bool capturedCamera = false;
+    if (argc == 4 && !LoadCapture(argv[3], batches, matrices, capturedCamera)) {
         std::fprintf(stderr, "Invalid or empty Im2D capture: %s\n", argv[3]);
         return 2;
     }
@@ -172,7 +198,8 @@ int main(int argc, char **argv)
         return 1;
     }
     const bool result = CheckDisplay(argc >= 3 ? argv[1] : nullptr,
-                                     argc >= 3 ? argv[2] : nullptr, batches);
+                                     argc >= 3 ? argv[2] : nullptr, batches,
+                                     capturedCamera ? matrices : nullptr);
     SDL_DestroyWindow(window);
     SDL_Quit();
     return result ? 0 : 1;

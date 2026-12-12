@@ -86,13 +86,13 @@ Immediate::~Immediate()
 }
 
 bool Immediate::Open(const char *vertexSpv, const char *fragmentSpv, bool depthTest,
-                     const uint8_t *rgba, VkExtent2D textureExtent, bool spatial)
+                     const uint8_t *rgba, VkExtent2D textureExtent, bool spatial, const float *matrices)
 {
     constexpr uint8_t white[] = {255, 255, 255, 255};
     if (!rgba)
         textureExtent = {1, 1};
     return CreateBuffers() && CreateTexture(rgba ? rgba : white, textureExtent) &&
-           CreateDescriptors(spatial) && CreatePipeline(vertexSpv, fragmentSpv, depthTest, spatial);
+           CreateDescriptors(spatial, matrices) && CreatePipeline(vertexSpv, fragmentSpv, depthTest, spatial);
 }
 
 bool Immediate::CreateBuffers()
@@ -221,7 +221,7 @@ bool Immediate::CreateTexture(const uint8_t *rgba, VkExtent2D extent)
     return success;
 }
 
-bool Immediate::CreateDescriptors(bool spatial)
+bool Immediate::CreateDescriptors(bool spatial, const float *matrices)
 {
     const auto device = panel.Device();
     const VkDescriptorSetLayoutBinding bindings[] = {
@@ -265,7 +265,11 @@ bool Immediate::CreateDescriptors(bool spatial)
     ImmediateUniforms uniforms{};
     uniforms.alpha[1] = 2.0f;
     uniforms.fog[3] = 1.0f;
-    if (spatial)
+    if (matrices) {
+        std::memcpy(uniforms.projection, matrices, sizeof(uniforms.projection));
+        std::memcpy(uniforms.view, matrices + 16, sizeof(uniforms.view));
+        std::memcpy(uniforms.world, matrices + 32, sizeof(uniforms.world));
+    } else if (spatial)
         for (unsigned axis = 0; axis < 4; ++axis)
             uniforms.projection[axis * 5] = uniforms.view[axis * 5] = uniforms.world[axis * 5] = 1.0f;
     uniforms.transform[0] = 2.0f / extent.width;
@@ -371,20 +375,21 @@ void Immediate::BeginFrame()
     usedIndices = 0;
 }
 
-bool Immediate::SampleColor()
+bool Immediate::SampleColor(VkOffset2D sample)
 {
-    return panel.CopyColorSamples(buffer, SampleStart);
+    return panel.CopyColorSamples(buffer, SampleStart, sample);
 }
 
-bool Immediate::PrintColorSamples() const
+bool Immediate::PrintColorSamples(VkOffset2D sample) const
 {
     if (!Check(vkQueueWaitIdle(panel.Queue()), "color sample wait"))
         return false;
     const auto *bytes = static_cast<const uint8_t *>(mapped) + SampleStart;
     const unsigned red = panel.Format() == VK_FORMAT_B8G8R8A8_UNORM ? 2 : 0;
     const unsigned blue = 2 - red;
-    std::printf("Vulkan color samples: corner=%u,%u,%u center=%u,%u,%u\n",
+    std::printf("Vulkan color samples: corner=%u,%u,%u pixel(%d,%d)=%u,%u,%u\n",
                 unsigned(bytes[red]), unsigned(bytes[1]), unsigned(bytes[blue]),
+                int(sample.x), int(sample.y),
                 unsigned(bytes[4 + red]), unsigned(bytes[5]), unsigned(bytes[4 + blue]));
     return true;
 }

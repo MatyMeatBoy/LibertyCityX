@@ -160,9 +160,11 @@ CRenderer::PreRender(void)
 static void CaptureRoadMesh(CEntity *entity)
 {
 	static const char *path = std::getenv("RE3_VK_ROAD_CAPTURE");
-	if (!path || !entity->m_rwObject || RwObjectGetType(entity->m_rwObject) != rpATOMIC)
+	if (!path || !rw::engine->currentCamera || !entity->m_rwObject ||
+	    RwObjectGetType(entity->m_rwObject) != rpATOMIC)
 		return;
-	const auto *geometry = entity->GetAtomic()->geometry;
+	auto *atomic = entity->GetAtomic();
+	const auto *geometry = atomic->geometry;
 	if (!geometry || !geometry->numMorphTargets || !geometry->triangles ||
 	    !geometry->morphTargets[0].vertices || geometry->numTriangles <= 0)
 		return;
@@ -174,6 +176,21 @@ static void CaptureRoadMesh(CEntity *entity)
 		return;
 	}
 	std::fprintf(file, "# re3 road model %d\n", entity->GetModelIndex());
+	rw::RawMatrix world;
+	rw::convMatrix(&world, atomic->getFrame()->getLTM());
+	const auto *camera = rw::engine->currentCamera;
+	const rw::RawMatrix *matrices[] = {&camera->devProj, &camera->devView, &world};
+	for (const auto *matrix : matrices) {
+		const auto &m = *matrix;
+		const double entries[] = {m.right.x, m.right.y, m.right.z, m.rightw,
+		                          m.up.x, m.up.y, m.up.z, m.upw,
+		                          m.at.x, m.at.y, m.at.z, m.atw,
+		                          m.pos.x, m.pos.y, m.pos.z, m.posw};
+		std::fputs("# re3 matrix", file);
+		for (const double value : entries)
+			std::fprintf(file, " %.9g", value);
+		std::fputc('\n', file);
+	}
 	const auto *uv = geometry->numTexCoordSets > 0 ? geometry->texCoords[0] : nullptr;
 	for (int i = 0; i < geometry->numVertices; ++i) {
 		const auto &v = vertices[i];

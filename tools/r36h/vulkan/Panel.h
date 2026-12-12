@@ -18,7 +18,7 @@ public:
     bool Open(VkExtent2D requestedExtent, uint32_t refreshMilliHz);
     bool BeginFrame();
     bool Present();
-    bool CopyColorSamples(VkBuffer destination, VkDeviceSize offset);
+    bool CopyColorSamples(VkBuffer destination, VkDeviceSize offset, VkOffset2D sample);
 
     VkDevice Device() const { return device; }
     VkPhysicalDevice PhysicalDevice() const { return physical; }

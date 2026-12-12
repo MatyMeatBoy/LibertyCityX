@@ -26,12 +26,16 @@ if(NOT GLSLANG_VALIDATOR)
 endif()
 set(shader_dir "${CMAKE_CURRENT_SOURCE_DIR}/../../../vendor/librw/src/gl/shaders")
 set(translator "${CMAKE_CURRENT_SOURCE_DIR}/translate_librw_shaders.py")
-set(shader_outputs "${CMAKE_CURRENT_BINARY_DIR}/im2d.vert.spv" "${CMAKE_CURRENT_BINARY_DIR}/im2d.frag.spv")
-add_custom_command(OUTPUT ${shader_outputs}
-    COMMAND "${Python3_EXECUTABLE}" "${translator}" "${shader_dir}" "${CMAKE_CURRENT_BINARY_DIR}"
-        --compiler "${GLSLANG_VALIDATOR}" --variant im2d
-    DEPENDS "${translator}" "${shader_dir}/header.vert" "${shader_dir}/header.frag"
-        "${shader_dir}/im2d.vert" "${shader_dir}/simple.frag"
-    VERBATIM)
+foreach(variant IN ITEMS im2d im3d)
+    set(variant_outputs "${CMAKE_CURRENT_BINARY_DIR}/${variant}.vert.spv"
+        "${CMAKE_CURRENT_BINARY_DIR}/${variant}.frag.spv")
+    list(APPEND shader_outputs ${variant_outputs})
+    add_custom_command(OUTPUT ${variant_outputs}
+        COMMAND "${Python3_EXECUTABLE}" "${translator}" "${shader_dir}" "${CMAKE_CURRENT_BINARY_DIR}"
+            --compiler "${GLSLANG_VALIDATOR}" --variant "${variant}"
+        DEPENDS "${translator}" "${shader_dir}/header.vert" "${shader_dir}/header.frag"
+            "${shader_dir}/${variant}.vert" "${shader_dir}/simple.frag"
+        VERBATIM)
+endforeach()
 add_custom_target(re3-vulkan-display-shaders DEPENDS ${shader_outputs})
 add_dependencies(re3-vulkan-display-check re3-vulkan-display-shaders)
