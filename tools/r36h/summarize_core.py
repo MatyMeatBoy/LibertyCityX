@@ -11,24 +11,35 @@ from pathlib import Path
 
 def read_trace(path):
     lines = path.read_text(encoding="ascii").splitlines()
-    if len(lines) < 4 or lines[0] not in {"# re3 frame trace v1", "# re3 frame trace v2"}:
+    if len(lines) < 4 or lines[0] not in {f"# re3 frame trace v{version}" for version in (1, 2, 3)}:
         raise ValueError("invalid frame trace header")
     footer = re.fullmatch(r"# samples=(\d+) rejected=(\d+) cap=(\d+)", lines[-1])
     if not footer or int(footer[1]) != len(lines) - 3 or int(footer[2]) != 0:
         raise ValueError("incomplete frame trace or rejected samples")
     reader = csv.DictReader(lines[1:-1], strict=True)
     stream_fields = {"stream_ns", "cd_wait_ns", "cd_wait_count", "stream_pending"}
-    if lines[0].endswith("v2") and not stream_fields <= set(reader.fieldnames or []):
-        raise ValueError("streaming fields are missing from a v2 frame trace")
+    fields = set(reader.fieldnames or [])
+    if not lines[0].endswith("v1") and not stream_fields <= fields:
+        raise ValueError("required streaming fields are missing from the frame trace")
+    if lines[0].endswith("v3") and "present_end_ns" not in fields:
+        raise ValueError("presentation timestamp is missing from a v3 frame trace")
     rows = list(reader)
     for previous, current in zip(rows, rows[1:]):
         if int(previous["end_ns"]) > int(current["begin_ns"]):
             raise ValueError("frame callbacks overlap")
+    for row in rows:
+        present_end = int(row.get("present_end_ns", 0))
+        if present_end and not int(row["begin_ns"]) <= present_end <= int(row["end_ns"]):
+            raise ValueError("presentation returned outside the frame callback")
     return rows, int(footer[3])
 
 
 def percentiles_ms(window, column):
-    values = sorted(int(row[column]) for row in window)
+    return duration_percentiles_ms(int(row[column]) for row in window)
+
+
+def duration_percentiles_ms(durations):
+    values = sorted(durations)
     return {
         f"p{p}": values[math.ceil(len(values) * p / 100) - 1] / 1_000_000
         for p in (50, 95, 99)
@@ -100,6 +111,16 @@ def summarize(rows, cap, start, duration, require_control):
     }
     if "mission_step_ms" in first:
         report["mission_clock_step_ms"] = sum(int(row["mission_step_ms"]) for row in game)
+    present_ends = [int(row["present_end_ns"]) for row in window if int(row.get("present_end_ns", 0))]
+    if len(present_ends) >= 101:
+        intervals = [end - start for start, end in zip(present_ends, present_ends[1:])]
+        if min(intervals) <= 0:
+            raise ValueError("presentation return timestamps did not increase")
+        report["presentation_returns"] = {
+            "samples": len(intervals),
+            "per_s": len(intervals) * 1_000_000_000 / sum(intervals),
+            "interval_ms": {**duration_percentiles_ms(intervals), "max": max(intervals) / 1_000_000},
+        }
     if "stream_ns" in first:
         report["streaming"] = {
             "update_ms": percentiles_ms(window, "stream_ns"),

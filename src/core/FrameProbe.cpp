@@ -34,6 +34,7 @@ struct Sample {
 	uint32 cdWaitCount;
 	int32 streamPending;
 	uint64 renderList, sceneDraw;
+	uint64 presentEnd;
 	uint32 gameMs, frame, logical, missionStepMs;
 	float stepMs;
 	bool paused, menu, cutscene, controls, mission, hasPlayer;
@@ -72,18 +73,18 @@ struct Trace {
 			perror("RE3_FRAME_TRACE");
 			return;
 		}
-		fprintf(file, "# re3 frame trace v2\n");
+		fprintf(file, "# re3 frame trace v3\n");
 		fprintf(file, "begin_ns,game_ns,audio_ns,render_ns,present_ns,end_ns,game_ms,"
 				"frame,logical,step_ms,mission_step_ms,paused,menu,cutscene,controls,mission,player,vehicle,"
 				"x,y,z,forward_x,forward_y,forward_z,camera_x,camera_y,camera_z,"
 				"vehicle_vx,vehicle_vy,vehicle_vz,vehicle_health,vehicle_contact_ms,contacts,impulse,"
 				"accelerate,brake,steering,stream_ns,cd_wait_ns,cd_wait_count,stream_pending,"
-				"render_list_ns,scene_draw_ns\n");
+				"render_list_ns,scene_draw_ns,present_end_ns\n");
 		for (const Sample &s : samples) {
 			fprintf(file, "%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64
 					",%u,%u,%u,%.4f,%u,%d,%d,%d,%d,%d,%d,%d,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f"
 					",%.6f,%.6f,%.6f,%.4f,%u,%d,%.6f,%d,%d,%d,%" PRIu64 ",%" PRIu64 ",%u,%d"
-					",%" PRIu64 ",%" PRIu64 "\n",
+					",%" PRIu64 ",%" PRIu64 ",%" PRIu64 "\n",
 					uint64_t(s.begin), uint64_t(s.game), uint64_t(s.audio), uint64_t(s.render),
 					uint64_t(s.present), uint64_t(s.end), s.gameMs, s.frame, s.logical, s.stepMs, s.missionStepMs,
 					s.paused, s.menu, s.cutscene, s.controls, s.mission, s.hasPlayer, s.vehicle,
@@ -92,7 +93,7 @@ struct Trace {
 					s.velocity.x, s.velocity.y, s.velocity.z, s.vehicleHealth, s.lastVehicleContactMs,
 					s.contacts, s.impulse, s.accelerate, s.brake, s.steering,
 					uint64_t(s.streaming), uint64_t(s.cdWait), s.cdWaitCount, s.streamPending,
-					uint64_t(s.renderList), uint64_t(s.sceneDraw));
+					uint64_t(s.renderList), uint64_t(s.sceneDraw), uint64_t(s.presentEnd));
 		}
 		fprintf(file, "# samples=%zu rejected=%zu cap=%d\n", samples.size(), rejected, RsGlobal.maxFPS);
 		if (ferror(file))
@@ -197,6 +198,7 @@ FrameProbe::~FrameProbe()
 	s.audio = audioEndNs ? audioEndNs - gameEndNs : 0;
 	s.render = presentBeginNs ? presentBeginNs - audioEndNs : 0;
 	s.present = presentEndNs ? presentEndNs - presentBeginNs : 0;
+	s.presentEnd = presentEndNs;
 	s.streaming = streamingNs;
 	s.cdWait = cdWaitNs;
 	s.cdWaitCount = cdWaitCount;

@@ -48,6 +48,8 @@ La edición final de R36H/R36S debe arrancar desde Ports con Vulkan activo. Mant
 | Ritmo e interacción | Comparar posición, velocidad, colisiones, cámara y eventos de misión con entrada y estado inicial equivalentes a 30 y 60. Comprobar radio, efectos, mando y recuperación de la partida. |
 | Cadencia en hardware | Medir arranque y juego por separado a 640 × 480 y 59,94 Hz. En cada recorrido registrar p95, p99, peor cuadro y cadencia de presentación, junto con CPU, GPU, streaming y esperas de cola. Restaurar el modo previo al terminar. |
 
+La traza de motor v3 registra el instante de retorno de la presentación. `summarize_core.py` informa esa cadencia por separado de la duración de cada llamada y de los pasos de simulación. Para verificar cuadros mostrados en pantalla, cotejarla con el backend, el modo activo y la evidencia de presentación del dispositivo.
+
 ## Auditoría del reloj de juego
 
 | Contrato | Ruta observada | Prueba a igualdad de tiempo e input |
