@@ -1,0 +1,376 @@
+#include "Panel.h"
+
+#include <algorithm>
+#include <cstdio>
+#include <limits>
+
+namespace re3::vulkan {
+namespace {
+
+bool Check(VkResult result, const char *operation)
+{
+    if (result == VK_SUCCESS)
+        return true;
+    std::fprintf(stderr, "%s failed (VkResult %d)\n", operation, int(result));
+    return false;
+}
+
+template <typename T, typename Enumerate>
+bool EnumerateList(std::vector<T> &items, Enumerate enumerate)
+{
+    uint32_t size = 0;
+    if (enumerate(&size, nullptr) != VK_SUCCESS || size == 0)
+        return false;
+    items.resize(size);
+    if (enumerate(&size, items.data()) != VK_SUCCESS || size == 0)
+        return false;
+    items.resize(size);
+    return true;
+}
+
+bool GraphicsPresentQueue(VkPhysicalDevice device, VkSurfaceKHR surface, uint32_t &family)
+{
+    uint32_t count = 0;
+    vkGetPhysicalDeviceQueueFamilyProperties(device, &count, nullptr);
+    if (!count)
+        return false;
+    std::vector<VkQueueFamilyProperties> queues(count);
+    vkGetPhysicalDeviceQueueFamilyProperties(device, &count, queues.data());
+    for (uint32_t i = 0; i < count; ++i) {
+        VkBool32 canPresent = VK_FALSE;
+        if (queues[i].queueCount && (queues[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) &&
+            vkGetPhysicalDeviceSurfaceSupportKHR(device, i, surface, &canPresent) == VK_SUCCESS && canPresent) {
+            family = i;
+            return true;
+        }
+    }
+    return false;
+}
+
+void Transition(VkCommandBuffer commands, VkImage image, VkImageLayout before, VkImageLayout after,
+                VkPipelineStageFlags srcStage, VkPipelineStageFlags dstStage,
+                VkAccessFlags srcAccess, VkAccessFlags dstAccess)
+{
+    VkImageMemoryBarrier barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+    barrier.srcAccessMask = srcAccess;
+    barrier.dstAccessMask = dstAccess;
+    barrier.oldLayout = before;
+    barrier.newLayout = after;
+    barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.image = image;
+    barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    vkCmdPipelineBarrier(commands, srcStage, dstStage, 0, 0, nullptr, 0, nullptr, 1, &barrier);
+}
+
+} // namespace
+
+Panel::~Panel()
+{
+    if (device) {
+        vkDeviceWaitIdle(device);
+        for (const auto semaphore : rendered)
+            if (semaphore)
+                vkDestroySemaphore(device, semaphore, nullptr);
+        if (acquired)
+            vkDestroySemaphore(device, acquired, nullptr);
+        if (frameFence)
+            vkDestroyFence(device, frameFence, nullptr);
+        if (pool)
+            vkDestroyCommandPool(device, pool, nullptr);
+        for (const auto view : views)
+            if (view)
+                vkDestroyImageView(device, view, nullptr);
+        if (swapchain)
+            vkDestroySwapchainKHR(device, swapchain, nullptr);
+        vkDestroyDevice(device, nullptr);
+    }
+    if (surface)
+        vkDestroySurfaceKHR(instance, surface, nullptr);
+    if (instance)
+        vkDestroyInstance(instance, nullptr);
+}
+
+bool Panel::Open(VkExtent2D requestedExtent, uint32_t refreshMilliHz)
+{
+    const char *extensions[] = {VK_KHR_SURFACE_EXTENSION_NAME, VK_KHR_DISPLAY_EXTENSION_NAME};
+    VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
+    app.pApplicationName = "RE3 Vulkan panel";
+    app.apiVersion = VK_API_VERSION_1_3;
+    VkInstanceCreateInfo info{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
+    info.pApplicationInfo = &app;
+    info.enabledExtensionCount = 2;
+    info.ppEnabledExtensionNames = extensions;
+    return Check(vkCreateInstance(&info, nullptr, &instance), "vkCreateInstance") &&
+           OpenDisplay(requestedExtent, refreshMilliHz) && OpenDevice() && OpenSwapchain() && OpenCommands();
+}
+
+bool Panel::OpenDisplay(VkExtent2D requestedExtent, uint32_t refreshMilliHz)
+{
+    std::vector<VkPhysicalDevice> devices;
+    if (!EnumerateList(devices, [&](auto count, auto out) {
+            return vkEnumeratePhysicalDevices(instance, count, out);
+        }))
+        return false;
+
+    for (const auto gpu : devices) {
+        VkPhysicalDeviceProperties properties;
+        vkGetPhysicalDeviceProperties(gpu, &properties);
+        if (properties.apiVersion < VK_API_VERSION_1_3)
+            continue;
+        VkPhysicalDeviceVulkan13Features features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
+        VkPhysicalDeviceFeatures2 features2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+        features2.pNext = &features;
+        vkGetPhysicalDeviceFeatures2(gpu, &features2);
+        if (!features.dynamicRendering)
+            continue;
+
+        std::vector<VkDisplayPropertiesKHR> displays;
+        std::vector<VkDisplayPlanePropertiesKHR> planes;
+        if (!EnumerateList(displays, [&](auto count, auto out) {
+                return vkGetPhysicalDeviceDisplayPropertiesKHR(gpu, count, out);
+            }) || !EnumerateList(planes, [&](auto count, auto out) {
+                return vkGetPhysicalDeviceDisplayPlanePropertiesKHR(gpu, count, out);
+            }))
+            continue;
+        for (const auto &display : displays) {
+            if (!(display.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR))
+                continue;
+            std::vector<VkDisplayModePropertiesKHR> modes;
+            if (!EnumerateList(modes, [&](auto count, auto out) {
+                    return vkGetDisplayModePropertiesKHR(gpu, display.display, count, out);
+                }))
+                continue;
+            const VkDisplayModePropertiesKHR *best = nullptr;
+            uint32_t bestGap = std::numeric_limits<uint32_t>::max();
+            for (const auto &mode : modes) {
+                const auto &m = mode.parameters;
+                if (m.visibleRegion.width != requestedExtent.width || m.visibleRegion.height != requestedExtent.height)
+                    continue;
+                const uint32_t gap = m.refreshRate > refreshMilliHz ? m.refreshRate - refreshMilliHz : refreshMilliHz - m.refreshRate;
+                if (gap < bestGap) {
+                    best = &mode;
+                    bestGap = gap;
+                }
+            }
+            if (!best)
+                continue;
+
+            // The R36H primary plane is free or attached to this display and advertises opaque alpha only.
+            for (uint32_t index = 0; index < planes.size(); ++index) {
+                const auto &plane = planes[index];
+                if (plane.currentDisplay && plane.currentDisplay != display.display)
+                    continue;
+                std::vector<VkDisplayKHR> supported;
+                if (!EnumerateList(supported, [&](auto count, auto out) {
+                        return vkGetDisplayPlaneSupportedDisplaysKHR(gpu, index, count, out);
+                    }) || std::find(supported.begin(), supported.end(), display.display) == supported.end())
+                    continue;
+                VkDisplayPlaneCapabilitiesKHR caps{};
+                if (vkGetDisplayPlaneCapabilitiesKHR(gpu, best->displayMode, index, &caps) != VK_SUCCESS ||
+                    caps.supportedAlpha != VK_DISPLAY_PLANE_ALPHA_OPAQUE_BIT_KHR)
+                    continue;
+                VkDisplaySurfaceCreateInfoKHR info{VK_STRUCTURE_TYPE_DISPLAY_SURFACE_CREATE_INFO_KHR};
+                info.displayMode = best->displayMode;
+                info.planeIndex = index;
+                info.planeStackIndex = plane.currentStackIndex;
+                info.transform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+                info.alphaMode = VK_DISPLAY_PLANE_ALPHA_OPAQUE_BIT_KHR;
+                info.imageExtent = best->parameters.visibleRegion;
+                if (!Check(vkCreateDisplayPlaneSurfaceKHR(instance, &info, nullptr, &surface), "vkCreateDisplayPlaneSurfaceKHR"))
+                    continue;
+                if (!GraphicsPresentQueue(gpu, surface, family)) {
+                    vkDestroySurfaceKHR(instance, surface, nullptr);
+                    surface = VK_NULL_HANDLE;
+                    continue;
+                }
+                physical = gpu;
+                extent = info.imageExtent;
+                std::fprintf(stderr, "Vulkan %s, %ux%u at %.3f Hz, plane %u\n", properties.deviceName,
+                             extent.width, extent.height, best->parameters.refreshRate / 1000.0, index);
+                return true;
+            }
+        }
+    }
+    std::fputs("No Vulkan display plane matched the requested panel mode\n", stderr);
+    return false;
+}
+
+bool Panel::OpenDevice()
+{
+    const float priority = 1.0f;
+    VkDeviceQueueCreateInfo queueInfo{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
+    queueInfo.queueFamilyIndex = family;
+    queueInfo.queueCount = 1;
+    queueInfo.pQueuePriorities = &priority;
+    VkPhysicalDeviceVulkan13Features features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
+    features.dynamicRendering = VK_TRUE;
+    const char *extension = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
+    VkDeviceCreateInfo info{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
+    info.pNext = &features;
+    info.queueCreateInfoCount = 1;
+    info.pQueueCreateInfos = &queueInfo;
+    info.enabledExtensionCount = 1;
+    info.ppEnabledExtensionNames = &extension;
+    if (!Check(vkCreateDevice(physical, &info, nullptr, &device), "vkCreateDevice"))
+        return false;
+    vkGetDeviceQueue(device, family, 0, &queue);
+    return true;
+}
+
+bool Panel::OpenSwapchain()
+{
+    VkSurfaceCapabilitiesKHR caps{};
+    if (!Check(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physical, surface, &caps), "surface capabilities") ||
+        !(caps.supportedUsageFlags & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT))
+        return false;
+    std::vector<VkSurfaceFormatKHR> formats;
+    if (!EnumerateList(formats, [&](auto count, auto out) {
+            return vkGetPhysicalDeviceSurfaceFormatsKHR(physical, surface, count, out);
+        }))
+        return false;
+    auto chosen = formats.front();
+    for (const auto &option : formats) {
+        if (option.format == VK_FORMAT_B8G8R8A8_UNORM) {
+            chosen = option;
+            break;
+        }
+    }
+    format = chosen.format == VK_FORMAT_UNDEFINED ? VK_FORMAT_B8G8R8A8_UNORM : chosen.format;
+    if (caps.currentExtent.width != std::numeric_limits<uint32_t>::max())
+        extent = caps.currentExtent;
+    VkSwapchainCreateInfoKHR info{VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR};
+    info.surface = surface;
+    info.minImageCount = caps.minImageCount + 1;
+    if (caps.maxImageCount && info.minImageCount > caps.maxImageCount)
+        info.minImageCount = caps.maxImageCount;
+    info.imageFormat = format;
+    info.imageColorSpace = chosen.colorSpace;
+    info.imageExtent = extent;
+    info.imageArrayLayers = 1;
+    info.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    canCopyColor = (caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) != 0 &&
+                   (format == VK_FORMAT_B8G8R8A8_UNORM || format == VK_FORMAT_R8G8B8A8_UNORM);
+    if (canCopyColor)
+        info.imageUsage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+    info.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    info.preTransform = caps.currentTransform;
+    info.compositeAlpha = VkCompositeAlphaFlagBitsKHR(caps.supportedCompositeAlpha & (0u - caps.supportedCompositeAlpha));
+    info.presentMode = VK_PRESENT_MODE_FIFO_KHR;
+    info.clipped = VK_TRUE;
+    if (!Check(vkCreateSwapchainKHR(device, &info, nullptr, &swapchain), "vkCreateSwapchainKHR") ||
+        !EnumerateList(images, [&](auto count, auto out) { return vkGetSwapchainImagesKHR(device, swapchain, count, out); }))
+        return false;
+
+    views.resize(images.size());
+    rendered.resize(images.size());
+    VkSemaphoreCreateInfo semaphore{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+    for (size_t i = 0; i < images.size(); ++i) {
+        VkImageViewCreateInfo view{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+        view.image = images[i];
+        view.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        view.format = format;
+        view.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        if (!Check(vkCreateImageView(device, &view, nullptr, &views[i]), "swapchain image view") ||
+            !Check(vkCreateSemaphore(device, &semaphore, nullptr, &rendered[i]), "swapchain image semaphore"))
+            return false;
+    }
+    return true;
+}
+
+bool Panel::OpenCommands()
+{
+    VkCommandPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
+    poolInfo.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+    poolInfo.queueFamilyIndex = family;
+    if (!Check(vkCreateCommandPool(device, &poolInfo, nullptr, &pool), "vkCreateCommandPool"))
+        return false;
+    VkCommandBufferAllocateInfo allocate{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+    allocate.commandPool = pool;
+    allocate.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    allocate.commandBufferCount = 1;
+    VkSemaphoreCreateInfo semaphore{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+    VkFenceCreateInfo fence{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+    fence.flags = VK_FENCE_CREATE_SIGNALED_BIT;
+    return Check(vkAllocateCommandBuffers(device, &allocate, &commands), "vkAllocateCommandBuffers") &&
+           Check(vkCreateSemaphore(device, &semaphore, nullptr, &acquired), "acquire semaphore") &&
+           Check(vkCreateFence(device, &fence, nullptr, &frameFence), "frame fence");
+}
+
+bool Panel::BeginFrame()
+{
+    if (!Check(vkWaitForFences(device, 1, &frameFence, VK_TRUE, UINT64_MAX), "frame fence wait"))
+        return false;
+    const auto result = vkAcquireNextImageKHR(device, swapchain, UINT64_MAX, acquired, VK_NULL_HANDLE, &imageIndex);
+    if ((result != VK_SUBOPTIMAL_KHR && !Check(result, "vkAcquireNextImageKHR")) ||
+        !Check(vkResetFences(device, 1, &frameFence), "frame fence reset") ||
+        !Check(vkResetCommandBuffer(commands, 0), "command buffer reset"))
+        return false;
+    VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    if (!Check(vkBeginCommandBuffer(commands, &begin), "vkBeginCommandBuffer"))
+        return false;
+    Transition(commands, images[imageIndex], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+               VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+               0, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+    copiedColor = false;
+    return true;
+}
+
+bool Panel::CopyColorSamples(VkBuffer destination, VkDeviceSize offset)
+{
+    if (!canCopyColor)
+        return false;
+    Transition(commands, images[imageIndex], VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+               VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+               VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+    VkBufferImageCopy pixels[2]{};
+    for (auto &sample : pixels) {
+        sample.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        sample.imageExtent = {1, 1, 1};
+    }
+    pixels[0].bufferOffset = offset;
+    pixels[1].bufferOffset = offset + 4;
+    pixels[1].imageOffset = {int32_t(extent.width / 2), int32_t(extent.height / 2), 0};
+    vkCmdCopyImageToBuffer(commands, images[imageIndex], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, destination, 2, pixels);
+    VkMemoryBarrier barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+    barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    barrier.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+    vkCmdPipelineBarrier(commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0,
+                         1, &barrier, 0, nullptr, 0, nullptr);
+    copiedColor = true;
+    return true;
+}
+
+bool Panel::Present()
+{
+    Transition(commands, images[imageIndex],
+               copiedColor ? VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+               VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+               copiedColor ? VK_PIPELINE_STAGE_TRANSFER_BIT : VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+               VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+               copiedColor ? VK_ACCESS_TRANSFER_READ_BIT : VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, 0);
+    if (!Check(vkEndCommandBuffer(commands), "vkEndCommandBuffer"))
+        return false;
+    const VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+    submit.waitSemaphoreCount = 1;
+    submit.pWaitSemaphores = &acquired;
+    submit.pWaitDstStageMask = &waitStage;
+    submit.commandBufferCount = 1;
+    submit.pCommandBuffers = &commands;
+    submit.signalSemaphoreCount = 1;
+    submit.pSignalSemaphores = &rendered[imageIndex];
+    if (!Check(vkQueueSubmit(queue, 1, &submit, frameFence), "vkQueueSubmit"))
+        return false;
+    VkPresentInfoKHR present{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
+    present.waitSemaphoreCount = 1;
+    present.pWaitSemaphores = &rendered[imageIndex];
+    present.swapchainCount = 1;
+    present.pSwapchains = &swapchain;
+    present.pImageIndices = &imageIndex;
+    const auto result = vkQueuePresentKHR(queue, &present);
+    return result == VK_SUBOPTIMAL_KHR || Check(result, "vkQueuePresentKHR");
+}
+
+} // namespace re3::vulkan

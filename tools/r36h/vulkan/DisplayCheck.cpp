@@ -1,0 +1,148 @@
+#include "Panel.h"
+#include "Immediate.h"
+#include "ImmediateCapture.h"
+
+#include <SDL.h>
+#include <cstdio>
+#include <cstring>
+#include <fstream>
+#include <vector>
+
+namespace {
+
+struct Batch {
+    std::vector<re3::vulkan::ImmediateVertex> vertices;
+    std::vector<uint16_t> indices;
+};
+
+bool LoadCapture(const char *path, std::vector<Batch> &batches)
+{
+    using namespace re3::vulkan;
+    std::ifstream file(path, std::ios::binary);
+    char magic[sizeof(ImmediateCaptureMagic)];
+    if (!file.read(magic, sizeof(magic)) || std::memcmp(magic, ImmediateCaptureMagic, sizeof(magic)) != 0)
+        return false;
+    while (file.peek() != std::char_traits<char>::eof()) {
+        ImmediateCaptureBatch sizes;
+        if (!file.read(reinterpret_cast<char *>(&sizes), sizeof(sizes)) ||
+            sizes.vertices < 3 || sizes.vertices > 10000 || sizes.indices < 3 || sizes.indices > 10000 ||
+            sizes.indices % 3 || batches.size() == 4096)
+            return false;
+        Batch batch;
+        batch.vertices.resize(sizes.vertices);
+        batch.indices.resize(sizes.indices);
+        if (!file.read(reinterpret_cast<char *>(batch.vertices.data()), sizeof(ImmediateVertex) * sizes.vertices) ||
+            !file.read(reinterpret_cast<char *>(batch.indices.data()), sizeof(uint16_t) * sizes.indices))
+            return false;
+        for (auto index : batch.indices)
+            if (index >= sizes.vertices)
+                return false;
+        batches.push_back(std::move(batch));
+    }
+    return !batches.empty();
+}
+
+bool CheckDisplay(const char *vertexSpv, const char *fragmentSpv, const std::vector<Batch> &batches)
+{
+    re3::vulkan::Panel panel;
+    if (!panel.Open({640, 480}, 59936))
+        return false;
+    re3::vulkan::Immediate immediate(panel);
+    if (vertexSpv && !immediate.Open(vertexSpv, fragmentSpv))
+        return false;
+
+    const auto extent = panel.Extent();
+    constexpr unsigned frameCount = 90;
+    bool sampledColor = false;
+    for (unsigned frame = 0; frame < frameCount; ++frame) {
+        if (!panel.BeginFrame())
+            return false;
+        VkRenderingAttachmentInfo color{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+        color.imageView = panel.ColorView();
+        color.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        color.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+        color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        color.clearValue.color = {{0.035f, 0.085f, 0.15f, 1.0f}};
+        VkRenderingInfo rendering{VK_STRUCTURE_TYPE_RENDERING_INFO};
+        rendering.renderArea.extent = extent;
+        rendering.layerCount = 1;
+        rendering.colorAttachmentCount = 1;
+        rendering.pColorAttachments = &color;
+        vkCmdBeginRendering(panel.Commands(), &rendering);
+
+        const float x = float(extent.width - 96) * frame / (frameCount - 1);
+        const float y = float(extent.height) / 2.0f - 48.0f;
+        bool drew = true;
+        if (!batches.empty()) {
+            immediate.BeginFrame();
+            for (const auto &batch : batches) {
+                if (!immediate.Draw(batch.vertices.data(), uint32_t(batch.vertices.size()),
+                                    batch.indices.data(), uint32_t(batch.indices.size()))) {
+                    drew = false;
+                    break;
+                }
+            }
+        } else if (vertexSpv) {
+            immediate.BeginFrame();
+            const re3::vulkan::ImmediateVertex vertices[] = {
+                {x + 48, y, 0, 1, 32, 230, 130, 255, 0, 0},
+                {x + 96, y + 96, 0, 1, 253, 211, 81, 255, 0, 0},
+                {x, y + 96, 0, 1, 58, 133, 239, 225, 0, 0},
+            };
+            const uint16_t indices[] = {0, 1, 2};
+            drew = immediate.Draw(vertices, 3, indices, 3);
+        } else {
+            VkClearAttachment bar{};
+            bar.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+            bar.clearValue.color = {{0.23f, 0.87f, 0.50f, 1.0f}};
+            VkClearRect rect{};
+            rect.rect.offset = {int32_t(x), int32_t(y)};
+            rect.rect.extent = {96, 96};
+            rect.layerCount = 1;
+            vkCmdClearAttachments(panel.Commands(), 1, &bar, 1, &rect);
+        }
+        vkCmdEndRendering(panel.Commands());
+        if (!batches.empty() && frame + 1 == frameCount)
+            sampledColor = immediate.SampleColor();
+        if (!panel.Present() || !drew)
+            return false;
+    }
+    std::printf("Vulkan display presented %u frames (%s)\n", frameCount,
+                vertexSpv ? "indexed draw" : "clear");
+    if (!batches.empty())
+        std::printf("Captured librw Im2D batches per frame: %zu\n", batches.size());
+    if (sampledColor && !immediate.PrintColorSamples())
+        return false;
+    return true;
+}
+
+} // namespace
+
+int main(int argc, char **argv)
+{
+    if (argc != 1 && argc != 3 && argc != 4) {
+        std::fprintf(stderr, "Usage: %s [VERTEX_SPV FRAGMENT_SPV [IM2D_CAPTURE]]\n", argv[0]);
+        return 2;
+    }
+    std::vector<Batch> batches;
+    if (argc == 4 && !LoadCapture(argv[3], batches)) {
+        std::fprintf(stderr, "Invalid or empty Im2D capture: %s\n", argv[3]);
+        return 2;
+    }
+    if (SDL_Init(SDL_INIT_VIDEO) != 0) {
+        std::fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
+        return 1;
+    }
+    SDL_Window *window = SDL_CreateWindow("RE3 Vulkan panel check", SDL_WINDOWPOS_UNDEFINED,
+        SDL_WINDOWPOS_UNDEFINED, 640, 480, SDL_WINDOW_FULLSCREEN | SDL_WINDOW_VULKAN);
+    if (!window) {
+        std::fprintf(stderr, "SDL Vulkan window: %s\n", SDL_GetError());
+        SDL_Quit();
+        return 1;
+    }
+    const bool result = CheckDisplay(argc >= 3 ? argv[1] : nullptr,
+                                     argc >= 3 ? argv[2] : nullptr, batches);
+    SDL_DestroyWindow(window);
+    SDL_Quit();
+    return result ? 0 : 1;
+}

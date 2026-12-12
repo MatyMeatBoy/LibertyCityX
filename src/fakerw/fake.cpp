@@ -7,6 +7,14 @@
 #include <rpskin.h>
 #include <assert.h>
 #include <string.h>
+#if defined(RE3_VULKAN_IM2D_CAPTURE) && defined(RW_OPENGL) && defined(__linux__)
+#define RE3_CAPTURE_GLES_IM2D
+#include <cstddef>
+#include <cstdio>
+#include <cstdlib>
+#include <vector>
+#include "../../tools/r36h/vulkan/ImmediateCapture.h"
+#endif
 #ifndef _WIN32
 #include "crossplatform.h"
 #endif
@@ -136,7 +144,110 @@ RwCamera    *RwCameraBeginUpdate(RwCamera * camera) { camera->beginUpdate(); ret
 RwCamera    *RwCameraEndUpdate(RwCamera * camera) { camera->endUpdate(); return camera; }
 RwCamera    *RwCameraClear(RwCamera * camera, RwRGBA * colour, RwInt32 clearMode) { camera->clear(colour, clearMode); return camera; }
 // WARNING: ignored argument
-RwCamera    *RwCameraShowRaster(RwCamera * camera, void *pDev, RwUInt32 flags) { camera->showRaster(flags); return camera; }
+#ifdef RE3_CAPTURE_GLES_IM2D
+namespace {
+
+class ImmediateCapture {
+	const char *path = std::getenv("RE3_VK_IM2D_CAPTURE");
+	const char *selectedFrame = std::getenv("RE3_VK_IM2D_FRAME");
+	unsigned long target = selectedFrame ? std::strtoul(selectedFrame, nullptr, 10) : 0;
+	unsigned long frame = 0;
+	std::FILE *file = nullptr;
+
+	void InvalidCapture()
+	{
+		std::perror(path);
+		std::fclose(file);
+		std::remove(path);
+		file = nullptr;
+		path = nullptr;
+	}
+
+public:
+	void EndFrame()
+	{
+		if (!path)
+			return;
+		if (file) {
+			if (std::fclose(file) != 0) {
+				std::perror(path);
+				std::remove(path);
+			}
+			file = nullptr;
+		}
+		if (frame == target)
+			path = nullptr;
+		++frame;
+	}
+
+	void Record(RwPrimitiveType type, const RwIm2DVertex *vertices, int vertexCount,
+	            const RwImVertexIndex *indices, int indexCount)
+	{
+		using namespace re3::vulkan;
+		static_assert(sizeof(RwIm2DVertex) == 28 && sizeof(RwImVertexIndex) == 2);
+		static_assert(offsetof(RwIm2DVertex, r) == 16 && offsetof(RwIm2DVertex, u) == 20);
+		if (!path || frame != target || vertexCount < 3 || vertexCount > 65535 ||
+		    indexCount < 3 || indexCount > 65535 || GetRenderStatePtr(TEXTURERASTER))
+			return;
+		if (type != rwPRIMTYPETRILIST && type != rwPRIMTYPETRISTRIP && type != rwPRIMTYPETRIFAN)
+			return;
+
+		std::vector<uint16_t> triangles;
+		const auto index = [&](int i) -> uint16_t { return indices ? indices[i] : uint16_t(i); };
+		const auto triangle = [&](int a, int b, int c) {
+			const auto x = index(a), y = index(b), z = index(c);
+			if (x < vertexCount && y < vertexCount && z < vertexCount)
+				triangles.insert(triangles.end(), {x, y, z});
+		};
+		for (int i = 2; i < indexCount;) {
+			if (type == rwPRIMTYPETRILIST) {
+				triangle(i - 2, i - 1, i);
+				i += 3;
+				continue;
+			}
+			if (type == rwPRIMTYPETRIFAN)
+				triangle(0, i - 1, i);
+			else if (i % 2)
+				triangle(i - 1, i - 2, i);
+			else
+				triangle(i - 2, i - 1, i);
+			++i;
+		}
+		if (triangles.empty())
+			return;
+		if (!file) {
+			file = std::fopen(path, "wb");
+			if (!file) {
+				std::perror(path);
+				path = nullptr;
+				return;
+			}
+			if (std::fwrite(ImmediateCaptureMagic, sizeof(ImmediateCaptureMagic), 1, file) != 1) {
+				InvalidCapture();
+				return;
+			}
+		}
+		const ImmediateCaptureBatch batch{uint32_t(vertexCount), uint32_t(triangles.size())};
+		if (std::fwrite(&batch, sizeof(batch), 1, file) != 1 ||
+		    std::fwrite(vertices, sizeof(*vertices), batch.vertices, file) != batch.vertices ||
+		    std::fwrite(triangles.data(), sizeof(uint16_t), batch.indices, file) != batch.indices)
+			InvalidCapture();
+	}
+};
+
+ImmediateCapture immediateCapture;
+
+} // namespace
+#endif
+
+RwCamera *RwCameraShowRaster(RwCamera *camera, void *pDev, RwUInt32 flags)
+{
+#ifdef RE3_CAPTURE_GLES_IM2D
+	immediateCapture.EndFrame();
+#endif
+	camera->showRaster(flags);
+	return camera;
+}
 RwBool       RwCameraDestroy(RwCamera * camera) { camera->destroy(); return true; }
 RwCamera    *RwCameraCreate(void) { return rw::Camera::create(); }
 RwCamera    *RwCameraClone(RwCamera * camera) { return camera->clone(); }
@@ -420,9 +531,21 @@ RwBool RwIm2DRenderLine(RwIm2DVertex *vertices, RwInt32 numVertices, RwInt32 ver
 RwBool RwIm2DRenderTriangle(RwIm2DVertex *vertices, RwInt32 numVertices, RwInt32 vert1, RwInt32 vert2, RwInt32 vert3 )
 	{ im2d::RenderTriangle(vertices, numVertices, vert1, vert2, vert3); return true; }
 RwBool RwIm2DRenderPrimitive(RwPrimitiveType primType, RwIm2DVertex *vertices, RwInt32 numVertices)
-	{ im2d::RenderPrimitive((PrimitiveType)primType, vertices, numVertices); return true; }
+{
+#ifdef RE3_CAPTURE_GLES_IM2D
+	immediateCapture.Record(primType, vertices, numVertices, nullptr, numVertices);
+#endif
+	im2d::RenderPrimitive((PrimitiveType)primType, vertices, numVertices);
+	return true;
+}
 RwBool RwIm2DRenderIndexedPrimitive(RwPrimitiveType primType, RwIm2DVertex *vertices, RwInt32 numVertices, RwImVertexIndex *indices, RwInt32 numIndices)
-	{ im2d::RenderIndexedPrimitive((PrimitiveType)primType, vertices, numVertices, indices, numIndices); return true; }
+{
+#ifdef RE3_CAPTURE_GLES_IM2D
+	immediateCapture.Record(primType, vertices, numVertices, indices, numIndices);
+#endif
+	im2d::RenderIndexedPrimitive((PrimitiveType)primType, vertices, numVertices, indices, numIndices);
+	return true;
+}
 
 
 void RwIm3DVertexSetPos(RwIm3DVertex *vert, RwReal x, RwReal y, RwReal z) { vert->setX(x); vert->setY(y); vert->setZ(z); }

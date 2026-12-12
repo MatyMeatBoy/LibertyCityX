@@ -89,6 +89,7 @@ cmake -S "$source_dir" -B "$build_dir" -G Ninja \
     "-DOPENAL_INCLUDE_DIR=$overlay/usr/include/AL" "-DOPENAL_LIBRARY=$overlay_lib/libopenal.so" \
     "-Dmpg123_INCLUDE_DIR=$overlay/usr/include" "-Dmpg123_LIBRARIES=$overlay_lib/libmpg123.so" \
     "-DRE3_LIBRW_SOURCE_DIR=$librw_stage" \
+    "-DRE3_VULKAN_IM2D_CAPTURE=${RE3_ARM64_VULKAN_CAPTURE:-OFF}" \
     -DLIBRW_PLATFORM=GL3 "${graphics[@]}" -DCMAKE_BUILD_TYPE=Release -DRE3_INSTALL=OFF
 cmake --build "$build_dir"
 sha256sum "$build_dir/src/re3"

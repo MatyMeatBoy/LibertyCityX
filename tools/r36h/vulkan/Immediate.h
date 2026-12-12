@@ -1,0 +1,51 @@
+#pragma once
+
+#include "Panel.h"
+
+namespace re3::vulkan {
+
+struct ImmediateVertex {
+    float x, y, z, w;
+    uint8_t r, g, b, a;
+    float u, v;
+};
+
+// The position, color and UV have the same byte layout as librw's Im2DVertex.
+class Immediate
+{
+public:
+    explicit Immediate(Panel &panel) : panel(panel) {}
+    ~Immediate();
+    Immediate(const Immediate &) = delete;
+    Immediate &operator=(const Immediate &) = delete;
+
+    bool Open(const char *vertexSpv, const char *fragmentSpv);
+    void BeginFrame();
+    bool Draw(const ImmediateVertex *vertices, uint32_t vertexCount, const uint16_t *indices, uint32_t indexCount);
+    bool SampleColor();
+    bool PrintColorSamples() const;
+
+private:
+    bool CreateBuffers();
+    bool CreateWhiteTexture();
+    bool CreateDescriptors();
+    bool CreatePipeline(const char *vertexSpv, const char *fragmentSpv);
+
+    Panel &panel;
+    VkBuffer buffer = VK_NULL_HANDLE;
+    VkDeviceMemory memory = VK_NULL_HANDLE;
+    void *mapped = nullptr;
+    VkImage whiteImage = VK_NULL_HANDLE;
+    VkDeviceMemory whiteMemory = VK_NULL_HANDLE;
+    VkImageView whiteView = VK_NULL_HANDLE;
+    VkSampler sampler = VK_NULL_HANDLE;
+    VkDescriptorSetLayout descriptorLayout = VK_NULL_HANDLE;
+    VkDescriptorPool descriptorPool = VK_NULL_HANDLE;
+    VkDescriptorSet descriptorSet = VK_NULL_HANDLE;
+    VkPipelineLayout layout = VK_NULL_HANDLE;
+    VkPipeline pipeline = VK_NULL_HANDLE;
+    uint32_t usedVertices = 0;
+    uint32_t usedIndices = 0;
+};
+
+} // namespace re3::vulkan

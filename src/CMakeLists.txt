@@ -52,6 +52,11 @@ endif()
 target_compile_definitions(${EXECUTABLE} PRIVATE CMAKE_BUILD)
 target_compile_definitions(${EXECUTABLE} PRIVATE USE_OUR_VERSIONING)
 
+option(RE3_VULKAN_IM2D_CAPTURE "Enable capture of GLES Im2D draws for Vulkan comparison" OFF)
+if(RE3_VULKAN_IM2D_CAPTURE)
+    set_property(SOURCE fakerw/fake.cpp APPEND PROPERTY COMPILE_DEFINITIONS RE3_VULKAN_IM2D_CAPTURE)
+endif()
+
 if(${PROJECT}_AUDIO STREQUAL "OAL")
     find_package(OpenAL REQUIRED)
     if(TARGET OpenAL::OpenAL)

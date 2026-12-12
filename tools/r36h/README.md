@@ -218,3 +218,20 @@ Otra tanda a 59,936 Hz comparó el cambio de gotas con dos variantes sobre el mi
 | Gotas + ThinLTO | 28,25 | 40,72 ms | 62,05 ms | 64,53 ms | 20,55 ms |
 
 En una pasada aparte, la consulta de tiempo GPU produjo 965 muestras válidas en Mali. Las 188 muestras dentro de la maniobra dieron p50 de 11,73 ms, p95 de 12,88 ms y p99 de 13,74 ms. Los tiempos del hilo de render y el retorno de presentación se midieron en paralelo como magnitudes independientes. En esa pasada a 59,936 Hz, sus medianas fueron 21,07 y 13,26 ms respectivamente.
+
+## Vulkan nativo
+
+La prueba de presentación abrió `VK_KHR_display` en la Mali-G31 y presentó 90 cuadros de diagnóstico en el plano 0. Vulkan anuncia el modo como 60,000 Hz y DRM confirmó 640 × 480 a 59,936 Hz. Al terminar, `drm-refresh restore` devolvió `SETCRTC: No such file or directory` después de destruirse el framebuffer de Vulkan. Un turno posterior confirmó el panel a 77,378 Hz y pudo reaplicar el estado guardado. La segunda prueba reactiva fb0 con `FBIOBLANK(0)` antes de restaurar y conserva el archivo del modo si falla la restauración.
+
+La herramienta de Vulkan es independiente del ejecutable GLES. Selecciona el plano DSI en modo FIFO y usa un semáforo de presentación por imagen. Se compilaron y validaron 30 módulos SPIR-V con `spirv-val`, incluidos Im2D, Im3D, materiales, piel y los shaders propios de GTA III para mundo, vehículos, gotas y filtros. El ejecutable de diagnóstico usa el par Im2D, dibuja con índices y usa una textura blanca para las tandas que GTA III emitió sin textura.
+
+El fork Vulkan de librw en `96fbcc3364cdeffcbec4e5ebcdac8fae928e0a4b` combina el backend con iluminación diferida, trazado de rayos y el submódulo libRHI. Su configuración Vulkan de Premake enlaza bibliotecas del SDK para Windows. Se revisó aparte como referencia de puntos de integración. [librw-vulkan-RT](https://github.com/flwmxd/librw-vulkan-RT/tree/96fbcc3364cdeffcbec4e5ebcdac8fae928e0a4b)
+
+```sh
+cmake -S tools/r36h/vulkan -B /tmp/re3-vulkan -G Ninja
+cmake --build /tmp/re3-vulkan
+python3 tools/r36h/vulkan/translate_librw_shaders.py vendor/librw/src/gl/shaders /tmp/re3-vulkan/spirv \
+  --game-shader-dir src/extras/shaders
+```
+
+Para capturar una tanda Im2D real, usar un build GLES con `RE3_VULKAN_IM2D_CAPTURE=ON` en CMake o `RE3_ARM64_VULKAN_CAPTURE=ON` en `build-arm64.sh`. Abrir el juego con `RE3_VK_IM2D_CAPTURE` apuntando a un archivo privado y con `RE3_VK_IM2D_FRAME` contando desde cero. El build ARM64 capturó cuatro vértices y seis índices del resaltado de menú de `Frontend.cpp` en el cuadro 6 durante el arranque de prueba en QEMU. Pasar la captura como tercer argumento del diagnóstico junto con `im2d.vert.spv` e `im2d.frag.spv`. Registrar color de esquina y centro cuando la imagen de presentación admita lectura. El diagnóstico usa color y mezcla fijos y excluye las tandas con textura, profundidad y shaders alternativos. Del lado del motor aún faltan el render del mundo, las texturas y las pruebas de paridad y cadencia.
