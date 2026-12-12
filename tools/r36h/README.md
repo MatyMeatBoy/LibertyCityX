@@ -56,6 +56,8 @@ La traza v4 añade los subpasos planificados, las comprobaciones ejecutadas y la
 
 Una pareja v4 sin generación ambiental dio 499 comprobaciones y 5 restauraciones al limitar a 30, frente a 443 y 127 al limitar a 60. El máximo de subpasos por cuadro fue 7 y 3. En la segunda pasada, las restauraciones se repitieron del segundo 2 al 6 y ninguna de esas muestras tuvo menos comprobaciones que subpasos planificados. La segunda pasada alcanzó 44,08 presentaciones/s en llvmpipe. El siguiente contraste debe identificar los contactos que sostienen la restauración al final del paso, y repetir la prueba en el hardware objetivo.
 
+La traza v5 distingue restauraciones anteriores al último subpaso y registra el tipo e índice de modelo de la última entidad bloqueante de cada cuadro. El informe cuenta cuadros por entidad. Los tipos de `CEntity` son edificio (1), vehículo (2), peatón (3), objeto (4) y entidad de sustitución (5).
+
 ## Auditoría del reloj de juego
 
 | Contrato | Ruta observada | Prueba a igualdad de tiempo e input |

@@ -36,6 +36,8 @@ struct Sample {
 	uint64 renderList, sceneDraw;
 	uint64 presentEnd;
 	uint32 collisionSteps, collisionChecks, collisionRollbacks;
+	uint32 collisionEarlyRollbacks;
+	int32 collisionBlockerType, collisionBlockerModel;
 	uint32 gameMs, frame, logical, missionStepMs;
 	float stepMs;
 	bool paused, menu, cutscene, controls, mission, hasPlayer;
@@ -78,18 +80,19 @@ struct Trace {
 			perror("RE3_FRAME_TRACE");
 			return;
 		}
-		fprintf(file, "# re3 frame trace v4\n");
+		fprintf(file, "# re3 frame trace v5\n");
 		fprintf(file, "begin_ns,game_ns,audio_ns,render_ns,present_ns,end_ns,game_ms,"
 				"frame,logical,step_ms,mission_step_ms,paused,menu,cutscene,controls,mission,player,vehicle,"
 				"x,y,z,forward_x,forward_y,forward_z,camera_x,camera_y,camera_z,"
 				"vehicle_vx,vehicle_vy,vehicle_vz,vehicle_health,vehicle_contact_ms,contacts,impulse,"
 				"accelerate,brake,steering,stream_ns,cd_wait_ns,cd_wait_count,stream_pending,"
-				"render_list_ns,scene_draw_ns,present_end_ns,collision_steps,collision_checks,collision_rollbacks\n");
+				"render_list_ns,scene_draw_ns,present_end_ns,collision_steps,collision_checks,collision_rollbacks,"
+				"collision_early_rollbacks,collision_blocker_type,collision_blocker_model\n");
 		for (const Sample &s : samples) {
 			fprintf(file, "%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64
 					",%u,%u,%u,%.4f,%u,%d,%d,%d,%d,%d,%d,%d,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f"
 					",%.6f,%.6f,%.6f,%.4f,%u,%d,%.6f,%d,%d,%d,%" PRIu64 ",%" PRIu64 ",%u,%d"
-					",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%u,%u,%u\n",
+					",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%u,%u,%u,%u,%d,%d\n",
 					uint64_t(s.begin), uint64_t(s.game), uint64_t(s.audio), uint64_t(s.render),
 					uint64_t(s.present), uint64_t(s.end), s.gameMs, s.frame, s.logical, s.stepMs, s.missionStepMs,
 					s.paused, s.menu, s.cutscene, s.controls, s.mission, s.hasPlayer, s.vehicle,
@@ -99,7 +102,8 @@ struct Trace {
 					s.contacts, s.impulse, s.accelerate, s.brake, s.steering,
 					uint64_t(s.streaming), uint64_t(s.cdWait), s.cdWaitCount, s.streamPending,
 					uint64_t(s.renderList), uint64_t(s.sceneDraw), uint64_t(s.presentEnd),
-					s.collisionSteps, s.collisionChecks, s.collisionRollbacks);
+					s.collisionSteps, s.collisionChecks, s.collisionRollbacks, s.collisionEarlyRollbacks,
+					s.collisionBlockerType, s.collisionBlockerModel);
 		}
 		fprintf(file, "# samples=%zu rejected=%zu cap=%d\n", samples.size(), rejected, RsGlobal.maxFPS);
 		if (ferror(file))
@@ -118,12 +122,17 @@ Trace &GetTrace()
 
 thread_local FrameProbe *FrameProbe::current = nullptr;
 
-void FrameProbe::RecordPlayerCollision(int planned, int tested, bool rolledBack)
+void FrameProbe::RecordPlayerCollision(int planned, int tested, const CEntity *blockingEntity)
 {
 	if (current && planned > 0 && tested >= 0) {
 		current->collisionSteps += planned;
 		current->collisionChecks += tested;
-		current->collisionRollbacks += rolledBack;
+		if (blockingEntity) {
+			current->collisionRollbacks++;
+			current->collisionEarlyRollbacks += tested < planned;
+			current->collisionBlockerType = blockingEntity->GetType();
+			current->collisionBlockerModel = blockingEntity->GetModelIndex();
+		}
 	}
 }
 
@@ -217,6 +226,9 @@ FrameProbe::~FrameProbe()
 	s.collisionSteps = collisionSteps;
 	s.collisionChecks = collisionChecks;
 	s.collisionRollbacks = collisionRollbacks;
+	s.collisionEarlyRollbacks = collisionEarlyRollbacks;
+	s.collisionBlockerType = collisionBlockerType;
+	s.collisionBlockerModel = collisionBlockerModel;
 	s.streaming = streamingNs;
 	s.cdWait = cdWaitNs;
 	s.cdWaitCount = cdWaitCount;

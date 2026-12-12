@@ -153,8 +153,8 @@ public:
 
 	bool ProcessShiftSectorList(CPtrList *ptrlists);
 	bool ProcessCollisionSectorList_SimpleCar(CPtrList *lists);
-	bool ProcessCollisionSectorList(CPtrList *lists);
-	bool CheckCollision(void);
+	bool ProcessCollisionSectorList(CPtrList *lists, CEntity **blockingEntity = nil);
+	bool CheckCollision(CEntity **blockingEntity = nil);
 	bool CheckCollision_SimpleCar(void);
 };
 

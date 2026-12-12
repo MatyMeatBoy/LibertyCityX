@@ -1409,7 +1409,7 @@ collision:
 }
 
 bool
-CPhysical::ProcessCollisionSectorList(CPtrList *lists)
+CPhysical::ProcessCollisionSectorList(CPtrList *lists, CEntity **blockingEntity)
 {
 	static CColPoint aColPoints[MAX_COLLISION_POINTS];
 	float radius;
@@ -1625,6 +1625,8 @@ CPhysical::ProcessCollisionSectorList(CPtrList *lists)
 						A->m_vecMoveFriction.y += moveSpeed.y * -0.3f / numCollisions;
 						A->m_vecTurnFriction += turnSpeed * -0.3f / numCollisions;
 					}
+					if (blockingEntity)
+						*blockingEntity = B;
 					return true;
 				}
 			}else{
@@ -1776,6 +1778,8 @@ CPhysical::ProcessCollisionSectorList(CPtrList *lists)
 						CCarCtrl::SwitchVehicleToRealPhysics((CVehicle*)B);
 				}
 
+				if (blockingEntity)
+					*blockingEntity = B;
 				return true;
 			}
 			
@@ -1786,14 +1790,14 @@ CPhysical::ProcessCollisionSectorList(CPtrList *lists)
 }
 
 bool
-CPhysical::CheckCollision(void)
+CPhysical::CheckCollision(CEntity **blockingEntity)
 {
 	CEntryInfoNode *node;
 
 	bCollisionProcessed = false;
 	CWorld::AdvanceCurrentScanCode();
 	for(node = m_entryInfoList.first; node; node = node->next)
-		if(ProcessCollisionSectorList(node->sector->m_lists))
+		if(ProcessCollisionSectorList(node->sector->m_lists, blockingEntity))
 			return true;
 	return false;
 }
@@ -1891,7 +1895,10 @@ CPhysical::ProcessCollision(void)
 	float distSq = m_vecMoveSpeed.MagnitudeSqr() * sq(CTimer::GetTimeStep());
 #ifdef __linux__
 	const bool traceCollision = GetStatus() == STATUS_PLAYER && IsVehicle();
+#else
+	const bool traceCollision = false;
 #endif
+	CEntity *blockingEntity = nil;
 
 	if(IsPed() && (distSq >= sq(0.2f) || ped->IsPlayer())){
 		if(ped->IsPlayer())
@@ -1944,7 +1951,7 @@ CPhysical::ProcessCollision(void)
 		ApplyMoveSpeed();
 		ApplyTurnSpeed();
 		// TODO: get rid of copy paste?
-		if(CheckCollision()){
+		if(CheckCollision(traceCollision ? &blockingEntity : nil)){
 			if(IsPed() && m_vecMoveSpeed.z == 0.0f &&
 			   !ped->bWasStanding &&
 			   ped->bIsStanding)
@@ -1953,7 +1960,7 @@ CPhysical::ProcessCollision(void)
 			CTimer::SetTimeStep(savedTimeStep);
 #ifdef __linux__
 			if (traceCollision)
-				FrameProbe::RecordPlayerCollision(n, i, true);
+				FrameProbe::RecordPlayerCollision(n, i, blockingEntity);
 #endif
 			return;
 		}
@@ -1995,17 +2002,17 @@ CPhysical::ProcessCollision(void)
 	   IsPed() && ped->IsPlayer()){
 		if(IsVehicle())
 			((CVehicle*)this)->bVehicleColProcessed = true;
-		if(CheckCollision()){
+		if(CheckCollision(traceCollision ? &blockingEntity : nil)){
 			GetMatrix() = savedMatrix;
 #ifdef __linux__
 			if (traceCollision)
-				FrameProbe::RecordPlayerCollision(n, i, true);
+				FrameProbe::RecordPlayerCollision(n, i, blockingEntity);
 #endif
 			return;
 		}
 #ifdef __linux__
 		if (traceCollision)
-			FrameProbe::RecordPlayerCollision(n, i, false);
+			FrameProbe::RecordPlayerCollision(n, i, nullptr);
 #endif
 	}
 	bHitByTrain = false;

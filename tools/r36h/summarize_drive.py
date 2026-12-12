@@ -3,6 +3,7 @@
 
 import argparse
 from bisect import bisect_left
+from collections import Counter
 import csv
 import json
 import math
@@ -106,6 +107,15 @@ def summarize(initial, window, cap, require_impact):
             "checks": sum(int(row["collision_checks"]) for row in window),
             "early_and_final_rollbacks": sum(int(row["collision_rollbacks"]) for row in window),
         }
+        if "collision_early_rollbacks" in final:
+            solver = report["collision_solver"]
+            solver["early_rollbacks"] = sum(int(row["collision_early_rollbacks"]) for row in window)
+            blockers = Counter((int(row["collision_blocker_type"]), int(row["collision_blocker_model"]))
+                               for row in window if int(row["collision_rollbacks"]))
+            solver["last_blocker_in_frame"] = [
+                {"type": kind, "model": model, "frames": frames}
+                for (kind, model), frames in blockers.most_common()
+            ]
     return report
 
 

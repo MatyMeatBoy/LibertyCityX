@@ -1,6 +1,8 @@
 #pragma once
 
 #ifdef __linux__
+class CEntity;
+
 // Optional Linux diagnostic. The scope covers the game's Idle callback.
 class FrameProbe
 {
@@ -27,7 +29,7 @@ public:
 	void EndAudio();
 	void BeginPresent();
 	void EndPresent();
-	static void RecordPlayerCollision(int planned, int tested, bool rolledBack);
+	static void RecordPlayerCollision(int planned, int tested, const CEntity *blockingEntity);
 
 private:
 	static thread_local FrameProbe *current;
@@ -48,5 +50,8 @@ private:
 	uint32 collisionSteps = 0;
 	uint32 collisionChecks = 0;
 	uint32 collisionRollbacks = 0;
+	uint32 collisionEarlyRollbacks = 0;
+	int32 collisionBlockerType = 0;
+	int32 collisionBlockerModel = -1;
 };
 #endif
