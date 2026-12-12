@@ -38,6 +38,7 @@ public:
     void BeginDraws(VkCommandBuffer target);
     void SetCamera(const float *projectionAndView);
     void SetWorld(const float *world);
+    void SetEffectParameters(const float *first, const float *second = nullptr);
     bool Upload(const ImmediateVertex *vertices, uint32_t vertexCount, const uint16_t *indices,
                 uint32_t indexCount, Range &range);
     bool Draw(const Range &range, size_t material = 0);

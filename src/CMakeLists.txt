@@ -85,7 +85,7 @@ if(RE3_NATIVE_VULKAN)
     set(vulkan_shaders "${CMAKE_CURRENT_BINARY_DIR}/vulkan-shaders")
     set(librw_shaders "${RE3_LIBRW_SOURCE_DIR}/src/gl/shaders")
     set(game_shaders "${CMAKE_CURRENT_SOURCE_DIR}/extras/shaders")
-    set(vulkan_variants im2d im3d default default-local-lights gta3-vehicle skin skin-local-lights gta3-world gta3-rim gta3-rim-skin gta3-gloss material-envmap material-envmap-local-lights)
+    set(vulkan_variants im2d im3d default default-local-lights gta3-vehicle skin skin-local-lights gta3-world gta3-rim gta3-rim-skin gta3-gloss gta3-color-filter gta3-contrast material-envmap material-envmap-local-lights)
     set(vulkan_outputs)
     set(vulkan_args)
     foreach(variant IN LISTS vulkan_variants)
@@ -105,6 +105,7 @@ if(RE3_NATIVE_VULKAN)
             "${game_shaders}/default_UV2.vert" "${game_shaders}/neoWorldIII.frag"
             "${game_shaders}/neoRim.vert" "${game_shaders}/neoRimSkin.vert"
             "${game_shaders}/neoGloss.vert" "${game_shaders}/neoGloss.frag"
+            "${game_shaders}/im2d.vert" "${game_shaders}/colourfilterIII.frag" "${game_shaders}/contrast.frag"
         VERBATIM)
     add_custom_target(re3_native_vulkan_shaders DEPENDS ${vulkan_outputs})
     add_dependencies(${EXECUTABLE} re3_native_vulkan_shaders)

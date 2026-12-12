@@ -21,8 +21,10 @@ struct alignas(16) ImmediateUniforms {
     float alpha[4], fog[4], fogColor[4];
     float projection[16], view[16], world[16];
     float ambient[4], lights[4][8][4], material[4], surface[4], transform[4];
+    float effectFirst[4], effectSecond[4];
 };
-static_assert(offsetof(ImmediateUniforms, transform) == 800 && sizeof(ImmediateUniforms) == 816);
+static_assert(offsetof(ImmediateUniforms, transform) == 800 &&
+              offsetof(ImmediateUniforms, effectFirst) == 816 && sizeof(ImmediateUniforms) == 848);
 constexpr VkDeviceSize SampleStart = UniformStart + sizeof(ImmediateUniforms);
 
 bool Check(VkResult result, const char *operation)
@@ -343,8 +345,10 @@ bool Immediate::BeginFrame()
 {
     usedVertices = 0;
     usedIndices = 0;
+    if (liveMaterials.empty())
+        return true;
     liveMaterials.clear();
-    return !livePool || Check(vkResetDescriptorPool(panel.Device(), livePool, 0), "reset live Im2D descriptors");
+    return Check(vkResetDescriptorPool(panel.Device(), livePool, 0), "reset live Im2D descriptors");
 }
 
 void Immediate::SetCamera(const float *projectionAndView)
@@ -359,6 +363,14 @@ void Immediate::SetWorld(const float *world)
 {
     auto *destination = static_cast<uint8_t *>(mapped) + UniformStart + offsetof(ImmediateUniforms, world);
     std::memcpy(destination, world, sizeof(ImmediateUniforms::world));
+}
+
+void Immediate::SetEffectParameters(const float *first, const float *second)
+{
+    auto *base = static_cast<uint8_t *>(mapped) + UniformStart;
+    std::memcpy(base + offsetof(ImmediateUniforms, effectFirst), first, sizeof(ImmediateUniforms::effectFirst));
+    if (second)
+        std::memcpy(base + offsetof(ImmediateUniforms, effectSecond), second, sizeof(ImmediateUniforms::effectSecond));
 }
 
 void Immediate::BeginDraws(VkCommandBuffer target)

@@ -14,6 +14,8 @@ bool StartNativeGraphics();
 bool NativeDeviceActive();
 bool NativeDeviceFailed();
 void SetNativeGameplay(bool gameplay);
+enum class NativeColorEffect { None, OriginalFilter, MobileContrast };
+void SetNativeColorEffect(NativeColorEffect effect, const float *first = nullptr, const float *second = nullptr);
 int RunNativeDeviceProbe(rw::EngineOpenParams &parameters);
 
 }

@@ -29,6 +29,8 @@ struct DeviceContext {
     SDL_Window *window = nullptr;
     std::unique_ptr<Panel> panel;
     std::unique_ptr<Immediate> immediate;
+    std::array<std::unique_ptr<Immediate>, 2> colorEffects;
+    Immediate *colorEffect = nullptr;
     std::array<void *, rw::GSALPHATESTREF + 1> states{};
     std::string title;
     bool ownsSDL = false;
@@ -41,6 +43,7 @@ struct DeviceContext {
     bool gameplay = false;
     unsigned presented = 0;
     unsigned texturedIm2D = 0;
+    unsigned colorEffectDraws = 0;
 };
 
 DeviceContext context;
@@ -56,6 +59,9 @@ void Stop()
 {
     if (context.gameWindow)
         *context.gameWindow = nullptr;
+    context.colorEffect = nullptr;
+    for (auto &effect : context.colorEffects)
+        effect.reset();
     context.immediate.reset();
     if (context.panel && context.panel->Device()) {
         vkDeviceWaitIdle(context.panel->Device());
@@ -94,6 +100,7 @@ int System(rw::DeviceReq request, void *argument, rw::int32 index)
         context.failed = false;
         context.presented = 0;
         context.texturedIm2D = 0;
+        context.colorEffectDraws = 0;
         if (SDL_InitSubSystem(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER) != 0) {
             Fail(SDL_GetError());
             return 0;
@@ -181,6 +188,9 @@ bool BeginFrame()
     context.displayWritten = false;
     if (context.immediate && !context.immediate->BeginFrame())
         Fail("could not reset Im2D state for the new frame");
+    for (auto &effect : context.colorEffects)
+        if (effect && !effect->BeginFrame())
+            Fail("could not reset the Im2D color effect for the new frame");
     BeginNativeWorldFrame();
     BeginNativeImmediate3DFrame();
     if (UploadNativeRasters(panel.PhysicalDevice(), panel.Device(), panel.Commands()) != VK_SUCCESS)
@@ -390,10 +400,11 @@ void DrawIndexed(rw::PrimitiveType primitive, void *vertices, rw::int32 vertexCo
     static_assert(sizeof(ImmediateVertex) == sizeof(rw::gl3::Im2DVertex));
     std::vector<ImmediateVertex> gpuVertices(static_cast<size_t>(vertexCount));
     std::memcpy(gpuVertices.data(), vertices, gpuVertices.size() * sizeof(ImmediateVertex));
-    context.immediate->BeginDraws(context.panel->Commands());
+    auto &immediate = context.colorEffect ? *context.colorEffect : *context.immediate;
+    immediate.BeginDraws(context.panel->Commands());
     auto *raster = static_cast<rw::Raster *>(GetState(rw::TEXTURERASTER));
     if (!raster) {
-        if (!context.immediate->Draw(gpuVertices.data(), uint32_t(vertexCount), input, uint32_t(indexCount)))
+        if (!immediate.Draw(gpuVertices.data(), uint32_t(vertexCount), input, uint32_t(indexCount)))
             Fail("Im2D draw exceeded the frame buffer");
         return;
     }
@@ -403,11 +414,12 @@ void DrawIndexed(rw::PrimitiveType primitive, void *vertices, rw::int32 vertexCo
     VkDescriptorImageInfo image{};
     bool alpha = false;
     if (!ResolveNativeRaster(raster, filter | (addressU << 8) | (addressV << 12), image, alpha) ||
-        !context.immediate->DrawTextured(gpuVertices.data(), uint32_t(vertexCount), input, uint32_t(indexCount), image)) {
+        !immediate.DrawTextured(gpuVertices.data(), uint32_t(vertexCount), input, uint32_t(indexCount), image)) {
         Fail("could not record the textured Im2D draw");
         return;
     }
     ++context.texturedIm2D;
+    context.colorEffectDraws += context.colorEffect != nullptr;
 }
 
 void DrawTriangle(void *vertices, rw::int32 vertexCount, rw::int32 a, rw::int32 b, rw::int32 c)
@@ -566,12 +578,18 @@ bool StartNativeGraphics()
         Fail("could not initialize native Im3D pipelines");
         return false;
     }
-    context.immediate = std::make_unique<Immediate>(*context.panel);
     const char *shaderOverride = std::getenv("RE3_VK_SHADER_DIR");
     const std::string shaderDir = shaderOverride && *shaderOverride ? shaderOverride : RE3_VK_SHADER_DIR;
-    if (!context.immediate->Open((shaderDir + "/im2d.vert.spv").c_str(),
-                                 (shaderDir + "/im2d.frag.spv").c_str(), true, {}, false, nullptr, true))
-        Fail("could not load the Im2D SPIR-V shaders");
+    const auto openImmediate = [&](std::unique_ptr<Immediate> &renderer, const char *shader, bool useDepth) {
+        renderer = std::make_unique<Immediate>(*context.panel);
+        const std::string prefix = shaderDir + "/" + shader;
+        return renderer->Open((prefix + ".vert.spv").c_str(), (prefix + ".frag.spv").c_str(),
+                              useDepth, {}, false, nullptr, true);
+    };
+    if (!openImmediate(context.immediate, "im2d", true) ||
+        (NativeGameRequested() && (!openImmediate(context.colorEffects[0], "gta3-color-filter", false) ||
+                                   !openImmediate(context.colorEffects[1], "gta3-contrast", false))))
+        Fail("could not load the Im2D or color effect SPIR-V shaders");
     return !context.failed;
 }
 
@@ -591,6 +609,20 @@ void SetNativeGameplay(bool gameplay)
     context.gameplay = gameplay;
 }
 
+void SetNativeColorEffect(NativeColorEffect effect, const float *first, const float *second)
+{
+    context.colorEffect = nullptr;
+    if (effect == NativeColorEffect::None)
+        return;
+    const size_t index = effect == NativeColorEffect::OriginalFilter ? 0 : 1;
+    context.colorEffect = context.colorEffects[index].get();
+    if (!context.colorEffect || !first) {
+        Fail("could not select the Vulkan color effect");
+        return;
+    }
+    context.colorEffect->SetEffectParameters(first, second);
+}
+
 int RunNativeDeviceProbe(rw::EngineOpenParams &parameters)
 {
     if (!rw::Engine::init())
@@ -603,7 +635,9 @@ int RunNativeDeviceProbe(rw::EngineOpenParams &parameters)
         rw::Atomic *atomic = CreateProbeAtomic(frame);
         rw::Camera *camera = CreateProbeCamera(frame, context.panel->Extent(), rw::Raster::CAMERA);
         rw::Camera *offscreen = CreateProbeCamera(frame, {64, 64}, rw::Raster::CAMERATEXTURE);
-        if (!frame || !atomic || !camera || !offscreen)
+        const bool testColorEffects = NativeGameRequested();
+        auto *capture = testColorEffects ? rw::Raster::create(1024, 512, 32, rw::Raster::CAMERATEXTURE) : nullptr;
+        if (!frame || !atomic || !camera || !offscreen || (testColorEffects && !capture))
             Fail("could not initialize the probe camera rasters");
         rw::gl3::Im2DVertex vertices[3]{};
         constexpr float x[] = {320.0f, 450.0f, 190.0f};
@@ -652,24 +686,45 @@ int RunNativeDeviceProbe(rw::EngineOpenParams &parameters)
                 rw::im3d::RenderPrimitive(rw::PRIMTYPETRILIST);
                 rw::im3d::End();
             }
-            if (!context.failed && (i & 1))
+            if (!context.failed && capture && (i & 1)) {
+                rw::Raster::pushContext(capture);
+                const bool copied = camera->frameBuffer->renderFast(0, 0);
+                rw::Raster::popContext();
+                if (!copied) {
+                    Fail("could not copy the Vulkan frame for the color effect probe");
+                } else {
+                    SetState(rw::TEXTURERASTER, capture);
+                    const float tint[] = {0.8f, 0.7f, 1.0f, 0.4f};
+                    const float add[] = {0.08f, 0.12f, 0.04f, 0.0f};
+                    const float mult[] = {1.05f, 0.95f, 1.1f, 0.0f};
+                    if (i & 2)
+                        SetNativeColorEffect(NativeColorEffect::OriginalFilter, tint);
+                    else
+                        SetNativeColorEffect(NativeColorEffect::MobileContrast, add, mult);
+                }
+            } else if (!context.failed && (i & 1)) {
                 SetState(rw::TEXTURERASTER, offscreen->frameBuffer);
+            }
             rw::im2d::RenderIndexedPrimitive(rw::PRIMTYPETRILIST, vertices, 3, indices, 3);
+            SetNativeColorEffect(NativeColorEffect::None);
             SetState(rw::TEXTURERASTER, nullptr);
             camera->endUpdate();
             camera->showRaster(0);
         }
         const auto counts = GetNativeWorldProbeStats();
-        std::printf("Live RenderWare Vulkan draw counters: mesh=%u textured=%u im2d-textured=%u im3d=%u\n",
+        std::printf("Live RenderWare Vulkan draw counters: mesh=%u textured=%u im2d-textured=%u im3d=%u color-effect=%u\n",
                     unsigned(counts.meshDraws), unsigned(counts.texturedDraws), context.texturedIm2D,
-                    unsigned(counts.immediate3DDraws));
+                    unsigned(counts.immediate3DDraws), context.colorEffectDraws);
         if (!context.failed && (counts.meshDraws == 0 || counts.texturedDraws == 0 ||
-            context.texturedIm2D == 0 || counts.immediate3DDraws == 0))
+            context.texturedIm2D == 0 || counts.immediate3DDraws == 0 ||
+            (testColorEffects && context.colorEffectDraws != ProbeFrameCount / 2)))
             Fail("the final frame missed required world or immediate draws");
         if (controller)
             SDL_GameControllerClose(controller);
         if (atomic)
             atomic->destroy();
+        if (capture)
+            capture->destroy();
         DestroyProbeCamera(offscreen);
         DestroyProbeCamera(camera);
         if (frame)

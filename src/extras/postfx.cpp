@@ -51,10 +51,6 @@ CPostFX::InitOnce(void)
 void
 CPostFX::Open(RwCamera *cam)
 {
-#ifdef RE3_NATIVE_VULKAN
-	if (re3::vulkan::NativeDeviceActive())
-		return;
-#endif
 	if(pFrontBuffer)
 		Close();
 
@@ -158,6 +154,10 @@ CPostFX::Open(RwCamera *cam)
 	contrast_PS = rw::d3d::createPixelShader(contrastPS_cso);
 #endif
 #ifdef RW_OPENGL
+#ifdef RE3_NATIVE_VULKAN
+	if (re3::vulkan::NativeDeviceActive())
+		return;
+#endif
 	using namespace rw::gl3;
 	{
 #include "shaders/obj/im2d_vert.inc"
@@ -276,13 +276,21 @@ CPostFX::RenderOverlayShader(RwCamera *cam, int32 r, int32 g, int32 b, int32 a)
 	RwRenderStateSet(rwRENDERSTATETEXTURERASTER, pBackBuffer);
 
 	if(EffectSwitch == POSTFX_MOBILE){
-		float mult[3], add[3];
+		float mult[4]{}, add[4]{};
 		mult[0] = (r-64)/384.0f + 1.14f;
 		mult[1] = (g-64)/384.0f + 1.14f;
 		mult[2] = (b-64)/384.0f + 1.14f;
 		add[0] = r/1536.f;
 		add[1] = g/1536.f;
 		add[2] = b/1536.f;
+#ifdef RE3_NATIVE_VULKAN
+		if (re3::vulkan::NativeDeviceActive()) {
+			re3::vulkan::SetNativeColorEffect(re3::vulkan::NativeColorEffect::MobileContrast, add, mult);
+			RwIm2DRenderIndexedPrimitive(rwPRIMTYPETRILIST, Vertex, 4, Index, 6);
+			re3::vulkan::SetNativeColorEffect(re3::vulkan::NativeColorEffect::None);
+			return;
+		}
+#endif
 #ifdef RW_D3D9
 		rw::d3d::d3ddevice->SetPixelShaderConstantF(10, mult, 1);
 		rw::d3d::d3ddevice->SetPixelShaderConstantF(11, add, 1);
@@ -302,6 +310,14 @@ CPostFX::RenderOverlayShader(RwCamera *cam, int32 r, int32 g, int32 b, int32 a)
 		blurcolors[1] = g/255.0f;
 		blurcolors[2] = b/255.0f;
 		blurcolors[3] = a*f/255.0f;
+#ifdef RE3_NATIVE_VULKAN
+		if (re3::vulkan::NativeDeviceActive()) {
+			re3::vulkan::SetNativeColorEffect(re3::vulkan::NativeColorEffect::OriginalFilter, blurcolors);
+			RwIm2DRenderIndexedPrimitive(rwPRIMTYPETRILIST, Vertex, 4, Index, 6);
+			re3::vulkan::SetNativeColorEffect(re3::vulkan::NativeColorEffect::None);
+			return;
+		}
+#endif
 #ifdef RW_D3D9
 		rw::d3d::d3ddevice->SetPixelShaderConstantF(10, blurcolors, 1);
 		rw::d3d::im2dOverridePS = colourfilterIII_PS;
@@ -373,21 +389,18 @@ CPostFX::NeedFrontBuffer(int32 type)
 	return false;
 }
 
-void
+bool
 CPostFX::GetBackBuffer(RwCamera *cam)
 {
 	RwRasterPushContext(pBackBuffer);
-	RwRasterRenderFast(RwCameraGetRaster(cam), 0, 0);
+	const bool copied = RwRasterRenderFast(RwCameraGetRaster(cam), 0, 0) != nil;
 	RwRasterPopContext();
+	return copied;
 }
 
 void
 CPostFX::Render(RwCamera *cam, uint32 red, uint32 green, uint32 blue, uint32 blur, int32 type, uint32 bluralpha)
 {
-#ifdef RE3_NATIVE_VULKAN
-	if (re3::vulkan::NativeDeviceActive())
-		return;
-#endif
 	switch(type)
 	{
 	case MOTION_BLUR_SECURITY_CAM:
@@ -428,8 +441,7 @@ CPostFX::Render(RwCamera *cam, uint32 red, uint32 green, uint32 blue, uint32 blu
 	assert(pFrontBuffer);
 	assert(pBackBuffer);
 
-	if(NeedBackBuffer())
-		GetBackBuffer(cam);
+	const bool backBufferReady = !NeedBackBuffer() || GetBackBuffer(cam);
 
 	DefinedState();
 
@@ -453,11 +465,13 @@ CPostFX::Render(RwCamera *cam, uint32 red, uint32 green, uint32 blue, uint32 blu
 			if(!bJustInitialised)
 				RenderOverlayBlur(cam, red, green, blue, blur);
 		}else{
-			RenderOverlayShader(cam, red, green, blue, blur);
+			if (backBufferReady)
+				RenderOverlayShader(cam, red, green, blue, blur);
 		}
 		break;
 	case POSTFX_MOBILE:
-		RenderOverlayShader(cam, red, green, blue, blur);
+		if (backBufferReady)
+			RenderOverlayShader(cam, red, green, blue, blur);
 		break;
 	}
 
@@ -475,9 +489,8 @@ CPostFX::Render(RwCamera *cam, uint32 red, uint32 green, uint32 blue, uint32 blu
 
 	if(NeedFrontBuffer(type)){
 		RwRasterPushContext(pFrontBuffer);
-		RwRasterRenderFast(RwCameraGetRaster(cam), 0, 0);
+		bJustInitialised = RwRasterRenderFast(RwCameraGetRaster(cam), 0, 0) == nil;
 		RwRasterPopContext();
-		bJustInitialised = false;
 	}else
 		bJustInitialised = true;
 
