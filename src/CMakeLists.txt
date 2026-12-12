@@ -61,6 +61,58 @@ if(RE3_VULKAN_ROAD_CAPTURE AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     set_property(SOURCE renderer/Renderer.cpp APPEND PROPERTY COMPILE_DEFINITIONS RE3_VULKAN_ROAD_CAPTURE)
 endif()
 
+option(RE3_NATIVE_VULKAN "Build the native Vulkan RenderWare device" OFF)
+if(RE3_NATIVE_VULKAN)
+    if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR NOT LIBRW_PLATFORM STREQUAL "GL3" OR
+       NOT LIBRW_GL3_GFXLIB STREQUAL "SDL2")
+        message(FATAL_ERROR "The native Vulkan device currently requires SDL2 on Linux")
+    endif()
+    if(NOT EXISTS "${RE3_LIBRW_SOURCE_DIR}/src/rwengine.h")
+        message(FATAL_ERROR "The native Vulkan device requires the staged librw sources")
+    endif()
+    file(STRINGS "${RE3_LIBRW_SOURCE_DIR}/src/rwengine.h" vulkan_device_hook REGEX "setDeviceOverride")
+    file(STRINGS "${RE3_LIBRW_SOURCE_DIR}/src/rwobjects.h" vulkan_atomic_hook REGEX "setDefaultRenderOverride")
+    if(NOT vulkan_device_hook OR NOT vulkan_atomic_hook)
+        message(FATAL_ERROR "Apply the native device and atomic hooks to a separate librw source stage")
+    endif()
+    find_package(Vulkan REQUIRED)
+    find_package(Python3 COMPONENTS Interpreter REQUIRED)
+    find_program(RE3_GLSLANG_VALIDATOR glslangValidator)
+    if(NOT RE3_GLSLANG_VALIDATOR)
+        message(FATAL_ERROR "The native Vulkan device requires glslangValidator")
+    endif()
+    set(vulkan_dir "${PROJECT_SOURCE_DIR}/tools/r36h/vulkan")
+    set(vulkan_shaders "${CMAKE_CURRENT_BINARY_DIR}/vulkan-shaders")
+    set(librw_shaders "${RE3_LIBRW_SOURCE_DIR}/src/gl/shaders")
+    set(game_shaders "${CMAKE_CURRENT_SOURCE_DIR}/extras/shaders")
+    set(vulkan_variants im2d default default-local-lights gta3-vehicle skin skin-local-lights gta3-world)
+    set(vulkan_outputs)
+    set(vulkan_args)
+    foreach(variant IN LISTS vulkan_variants)
+        list(APPEND vulkan_outputs "${vulkan_shaders}/${variant}.vert.spv"
+            "${vulkan_shaders}/${variant}.frag.spv")
+        list(APPEND vulkan_args --variant "${variant}")
+    endforeach()
+    add_custom_command(OUTPUT ${vulkan_outputs}
+        COMMAND "${Python3_EXECUTABLE}" "${vulkan_dir}/translate_librw_shaders.py"
+            "${librw_shaders}" "${vulkan_shaders}" --game-shader-dir "${game_shaders}"
+            --compiler "${RE3_GLSLANG_VALIDATOR}" ${vulkan_args}
+        DEPENDS "${vulkan_dir}/translate_librw_shaders.py" "${librw_shaders}/header.vert"
+            "${librw_shaders}/header.frag" "${librw_shaders}/im2d.vert" "${librw_shaders}/simple.frag"
+            "${librw_shaders}/default.vert" "${librw_shaders}/skin.vert" "${game_shaders}/neoVehicle.vert" "${game_shaders}/neoVehicle.frag"
+            "${game_shaders}/default_UV2.vert" "${game_shaders}/neoWorldIII.frag"
+        VERBATIM)
+    add_custom_target(re3_native_vulkan_shaders DEPENDS ${vulkan_outputs})
+    add_dependencies(${EXECUTABLE} re3_native_vulkan_shaders)
+    target_sources(${EXECUTABLE} PRIVATE "${vulkan_dir}/Panel.cpp" "${vulkan_dir}/Immediate.cpp"
+        "${vulkan_dir}/Texture.cpp")
+    target_include_directories(${EXECUTABLE} PRIVATE "${vulkan_dir}" "${CMAKE_CURRENT_SOURCE_DIR}/vulkan")
+    target_compile_features(${EXECUTABLE} PRIVATE cxx_std_17)
+    target_compile_definitions(${EXECUTABLE} PRIVATE RE3_NATIVE_VULKAN
+        RE3_VK_SHADER_DIR="${vulkan_shaders}")
+    target_link_libraries(${EXECUTABLE} PRIVATE Vulkan::Vulkan)
+endif()
+
 if(${PROJECT}_AUDIO STREQUAL "OAL")
     find_package(OpenAL REQUIRED)
     if(TARGET OpenAL::OpenAL)

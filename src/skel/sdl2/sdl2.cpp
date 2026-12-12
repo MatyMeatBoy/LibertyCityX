@@ -30,6 +30,9 @@ long _dwOperatingSystemVersion;
 #include "AnimViewer.h"
 #include "Font.h"
 #include "MemoryMgr.h"
+#ifdef RE3_NATIVE_VULKAN
+#include "NativeDevice.h"
+#endif
 
 #define MAX_SUBSYSTEMS		(16)
 
@@ -1247,6 +1250,19 @@ main(int argc, char *argv[])
 
 #ifdef USE_CUSTOM_ALLOCATOR
 	InitMemoryMgr();
+#endif
+
+#ifdef RE3_NATIVE_VULKAN
+	if (argc == 2 && strcmp(argv[1], "--vulkan-device-probe") == 0) {
+		SDL_Window *window = nullptr;
+		rw::EngineOpenParams params{};
+		params.window = &window;
+		params.fullscreen = true;
+		params.width = 640;
+		params.height = 480;
+		params.windowtitle = "Grand Theft Auto III Vulkan";
+		return re3::vulkan::RunNativeDeviceProbe(params);
+	}
 #endif
 
 	struct sigaction act;

@@ -61,6 +61,23 @@ case ${RE3_ARM64_PGO:-} in
         ;;
 esac
 
+native_vulkan=(-DRE3_NATIVE_VULKAN=OFF)
+if [[ ${RE3_ARM64_NATIVE_VULKAN:-0} == 1 ]]; then
+    if [[ $backend != sdl2 ]]; then
+        printf '%s\n' 'El dispositivo Vulkan nativo requiere SDL2.' >&2
+        exit 2
+    fi
+    : "${RE3_ARM64_VULKAN_SYSROOT:?Define el sysroot Vulkan ARM64}"
+    vulkan_sysroot=$(realpath -e -- "$RE3_ARM64_VULKAN_SYSROOT")
+    vulkan_include="$build_dir/vulkan-headers"
+    mkdir -p -- "$vulkan_include"
+    cp -a -- "$vulkan_sysroot/usr/include/vulkan" "$vulkan_sysroot/usr/include/vk_video" "$vulkan_include/"
+    native_vulkan=(-DRE3_NATIVE_VULKAN=ON -DPython3_EXECUTABLE=/usr/bin/python3
+        "-DVulkan_INCLUDE_DIR=$vulkan_include"
+        "-DVulkan_LIBRARY=$vulkan_sysroot/usr/lib/$target/libvulkan.so.1")
+    linker_flags+=" -fuse-ld=lld -Wl,--allow-shlib-undefined"
+fi
+
 librw_stage="$build_dir/librw-source"
 mkdir -p -- "$librw_stage"
 cmake -E copy_directory "$source_dir/vendor/librw" "$librw_stage"
@@ -81,6 +98,15 @@ if [[ ${RE3_ARM64_VAOS:-0} == 1 ]]; then
     patch --batch --forward --fuzz=0 -d "$librw_stage" -p1 < "$source_dir/tools/r36h/librw-gl-vao.patch"
 fi
 
+if [[ ${RE3_ARM64_NATIVE_VULKAN:-0} == 1 ]]; then
+    sed -i 's/\r$//' "$librw_stage/src/engine.cpp" "$librw_stage/src/rwengine.h"
+    patch --batch --forward --fuzz=0 -d "$librw_stage" -p1 < "$source_dir/tools/r36h/librw-native-device.patch"
+    sed -i 's/\r$//' "$librw_stage/src/clump.cpp" "$librw_stage/src/rwobjects.h"
+    patch --batch --forward --fuzz=0 -d "$librw_stage" -p1 < "$source_dir/tools/r36h/librw-native-atomic.patch"
+    sed -i 's/\r$//' "$librw_stage/src/gl/gl3raster.cpp"
+    patch --batch --forward --fuzz=0 -d "$librw_stage" -p1 < "$source_dir/tools/r36h/librw-native-raster.patch"
+fi
+
 cmake -S "$source_dir" -B "$build_dir" -G Ninja \
     -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=aarch64 \
     -DCMAKE_C_COMPILER=clang-20 -DCMAKE_CXX_COMPILER=clang++-20 \
@@ -94,6 +120,6 @@ cmake -S "$source_dir" -B "$build_dir" -G Ninja \
     "-Dmpg123_INCLUDE_DIR=$overlay/usr/include" "-Dmpg123_LIBRARIES=$overlay_lib/libmpg123.so" \
     "-DRE3_LIBRW_SOURCE_DIR=$librw_stage" \
     "-DRE3_VULKAN_IM2D_CAPTURE=${RE3_ARM64_VULKAN_CAPTURE:-OFF}" \
-    -DLIBRW_PLATFORM=GL3 "${graphics[@]}" -DCMAKE_BUILD_TYPE=Release -DRE3_INSTALL=OFF
+    -DLIBRW_PLATFORM=GL3 "${graphics[@]}" "${native_vulkan[@]}" -DCMAKE_BUILD_TYPE=Release -DRE3_INSTALL=OFF
 cmake --build "$build_dir"
 sha256sum "$build_dir/src/re3"
