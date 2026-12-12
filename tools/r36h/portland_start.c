@@ -6,8 +6,8 @@
 #include <stdlib.h>
 #include <time.h>
 
-/* SDL2 diagnostic for a fresh profile. Offsets are from the first swap.
- * Menu and cutscene input uses the normal SDL2 event path. */
+/* SDL2 diagnostic for a fresh profile. The route starts at the first GL swap
+ * or at the first SDL event poll when running without GL. */
 struct RouteEvent {
     Uint32 ms;
     SDL_Keycode key;
@@ -135,50 +135,41 @@ int SDL_SetWindowDisplayMode(SDL_Window *window, const SDL_DisplayMode *mode)
     return set_mode(window, mode);
 }
 
-void SDL_GL_SwapWindow(SDL_Window *window)
+static size_t event_index;
+static Uint32 start, play_delay;
+static const struct RouteEvent *play;
+static size_t rain_count, count;
+
+static void start_route(void)
 {
-    static void (*swap)(SDL_Window *);
-    static size_t index;
-    static Uint32 start;
-    static Uint32 play_delay;
-    static const struct RouteEvent *play;
-    static size_t rain_count, count;
-    static const char *capture_path;
-    if (!swap) {
-        swap = (void (*)(SDL_Window *))dlsym(RTLD_NEXT, "SDL_GL_SwapWindow");
-        if (!swap)
-            abort();
-        start = SDL_GetTicks();
-        play_delay = play_delay_ms();
-        play = getenv("RE3_PORTLAND_DRIVE") ? drive : walk;
-        if (getenv("RE3_PORTLAND_RAIN")) {
-            rain_count = (sizeof(rain_keys) - 1) * 2;
-            if (play_delay < 7000)
-                play_delay = 7000;
-        }
-        count = SDL_arraysize(intro) + rain_count +
-            (play == drive ? SDL_arraysize(drive) : SDL_arraysize(walk));
-        capture_path = getenv("RE3_CAPTURE_PATH");
+    start = SDL_GetTicks();
+    play_delay = play_delay_ms();
+    play = getenv("RE3_PORTLAND_DRIVE") ? drive : walk;
+    if (getenv("RE3_PORTLAND_RAIN")) {
+        rain_count = (sizeof(rain_keys) - 1) * 2;
+        if (play_delay < 7000)
+            play_delay = 7000;
     }
-    if (capture_path && *capture_path && SDL_GetTicks() - start >= 24000 + play_delay) {
-        capture(window, capture_path);
-        capture_path = NULL;
-    }
-    swap(window);
-    if (index == count)
+    count = SDL_arraysize(intro) + rain_count +
+        (play == drive ? SDL_arraysize(drive) : SDL_arraysize(walk));
+}
+
+static void advance_route(void)
+{
+    if (event_index == count)
         return;
     const size_t play_start = SDL_arraysize(intro) + rain_count;
     struct RouteEvent next;
-    if (index < SDL_arraysize(intro)) {
-        next = intro[index];
-    } else if (index < play_start) {
-        const size_t step = index - SDL_arraysize(intro);
+    if (event_index < SDL_arraysize(intro)) {
+        next = intro[event_index];
+    } else if (event_index < play_start) {
+        const size_t step = event_index - SDL_arraysize(intro);
         next = (struct RouteEvent){21000 + 90 * (Uint32)step, rain_keys[step / 2],
                                   step % 2 ? SDL_KEYUP : SDL_KEYDOWN};
     } else {
-        next = play[index - play_start];
+        next = play[event_index - play_start];
     }
-    if (SDL_GetTicks() - start < next.ms + (index >= play_start ? play_delay : 0))
+    if (SDL_GetTicks() - start < next.ms + (event_index >= play_start ? play_delay : 0))
         return;
 
     const Uint32 type = next.type;
@@ -189,7 +180,7 @@ void SDL_GL_SwapWindow(SDL_Window *window)
         event.key.keysym.scancode = SDL_GetScancodeFromKey(next.key);
     }
     if (SDL_PushEvent(&event) != 1) {
-        fprintf(stderr, "portland_start: SDL event %zu failed\n", index);
+        fprintf(stderr, "portland_start: SDL event %zu failed\n", event_index);
         abort();
     }
 
@@ -197,7 +188,45 @@ void SDL_GL_SwapWindow(SDL_Window *window)
     if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0) {
         const uint64_t when = (uint64_t)ts.tv_sec * UINT64_C(1000000000) + (uint64_t)ts.tv_nsec;
         fprintf(stderr, "# route_event=%zu target_ms=%" PRIu32 " monotonic_ns=%" PRIu64 "\n",
-                index, next.ms, when);
+                event_index, next.ms, when);
     }
-    ++index;
+    ++event_index;
+}
+
+void SDL_GL_SwapWindow(SDL_Window *window)
+{
+    static void (*swap)(SDL_Window *);
+    static const char *capture_path;
+    if (!swap) {
+        swap = (void (*)(SDL_Window *))dlsym(RTLD_NEXT, "SDL_GL_SwapWindow");
+        if (!swap)
+            abort();
+        if (!play)
+            start_route();
+        capture_path = getenv("RE3_CAPTURE_PATH");
+    }
+    if (capture_path && *capture_path && SDL_GetTicks() - start >= 24000 + play_delay) {
+        capture(window, capture_path);
+        capture_path = NULL;
+    }
+    swap(window);
+    advance_route();
+}
+
+int SDL_PollEvent(SDL_Event *event)
+{
+    static int (*poll)(SDL_Event *);
+    static int route_on_poll;
+    if (!poll) {
+        poll = (int (*)(SDL_Event *))dlsym(RTLD_NEXT, "SDL_PollEvent");
+        if (!poll)
+            abort();
+        route_on_poll = getenv("RE3_PORTLAND_VULKAN") != NULL;
+    }
+    if (route_on_poll) {
+        if (!play)
+            start_route();
+        advance_route();
+    }
+    return poll(event);
 }
