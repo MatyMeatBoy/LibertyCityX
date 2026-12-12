@@ -49,6 +49,17 @@ if [[ ${RE3_ARM64_THINLTO:-0} == 1 ]]; then
     flags+=" -flto=thin"
     linker_flags+=" -fuse-ld=lld -Wl,--thinlto-jobs=2"
 fi
+case ${RE3_ARM64_PGO:-} in
+    '') ;;
+    generate)
+        flags+=" -fprofile-generate"
+        ;;
+    *)
+        profile=$(realpath -e -- "$RE3_ARM64_PGO")
+        [[ -f "$profile" ]]
+        flags+=" -fprofile-use=\"$profile\""
+        ;;
+esac
 
 librw_stage="$build_dir/librw-source"
 mkdir -p -- "$librw_stage"

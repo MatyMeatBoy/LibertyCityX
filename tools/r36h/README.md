@@ -103,7 +103,7 @@ SDL2, OpenGL ES 3.2 por llvmpipe y tope diagnóstico de 60. Antes del primer swa
 | Candidata 2 | 57,41 | 18,48 / 19,69 / 87,31 ms | 0 |
 | Base 2 | 55,37 | 19,71 / 24,76 / 83,44 ms | 1 |
 
-La candidata `91b48539` vive en la rama local `codex/r36h-droplet-copy`. Omite la copia cuando el efecto de gotas carece de geometría. Una prueba con una gota introducida en el build de diagnóstico registró una copia en los 77 cuadros con gota y cero en los 552 cuadros secos. La base hizo una copia en ambos periodos. En llvmpipe, buena parte del tiempo de la llamada de copia reapareció al hacer swap y la cadencia dio resultados mixtos. La rama principal de trabajo sigue usando la base. Cualquier promoción requiere comparar cadencia e imagen seca y mojada en Mali.
+La candidata `91b48539` nació en la rama local `codex/r36h-droplet-copy`. Omite la copia cuando el efecto de gotas carece de geometría. Una prueba con una gota introducida en el build de diagnóstico registró una copia en los 77 cuadros con gota y cero en los 552 cuadros secos. La base hizo una copia en ambos periodos. En llvmpipe, buena parte del tiempo de la llamada de copia reapareció al hacer swap y la cadencia dio resultados mixtos. El cambio se incorporó después a la rama de trabajo en `d2a94754`, tras las pasadas de Mali.
 
 ## Build ARM64 para prueba local
 
@@ -128,6 +128,8 @@ Los dos builds producen `src/re3` en sus respectivos directorios de salida. La v
 `RE3_ARM64_VAOS=1` permite comparar la ruta VAO existente de librw en el build SDL2. Esa variante exige ES 3.0 o superior y corrige la vinculación de los vértices 3D inmediatos y la destrucción de VAO. Con QEMU y llvmpipe arrancó con ES 3.1, registró 18 swaps y cerró normalmente. El perfil habitual sigue disponible para la comparación.
 
 `RE3_ARM64_THINLTO=1` permite comparar ThinLTO con Clang y lld en el mismo sysroot. La variante de gotas compiló con esta opción y completó la prueba de 18 swaps en QEMU. El build SDL2 también admite `RE3_R36H_PANEL_60=1` directamente dentro de su selección KMSDRM, con la ruta de pantalla completa habitual disponible si el modo de 60 no coincide. El build con esta selección integrada completó la misma prueba de arranque en QEMU con un entorno X11.
+
+`RE3_ARM64_PGO=generate` produce un binario instrumentado. Guardar el perfil con `LLVM_PROFILE_FILE` fuera del perfil temporal de juego y combinar los registros de ejecución con `llvm-profdata-20 merge`. Para compilar con ese perfil, pasar la ruta `.profdata` en `RE3_ARM64_PGO`. El arranque emulado confirmó que la instrumentación escribe un perfil IR válido. El perfil para comparar rendimiento se debe recoger en recorridos representativos de la consola.
 
 La opción de una muestra del juego significa MSAA desactivado. SDL2 solicita cero muestras y cero búferes de MSAA para ese caso. Así se corrigió el fallo al elegir una configuración EGL en la prueba de arranque. GLFW conserva la ruta de teclado X11 cuando su biblioteca la proporciona. Las variantes se prueban con el cargador ARM64 de Focal bajo QEMU y Xvfb. Esta comprobación cubre el arranque, 18 swaps y salida, con audio nulo. La carga, la cadencia, el mando y el audio del dispositivo deben medirse en la R36H.
 
@@ -201,7 +203,7 @@ Para mantener el modo de 59,936 Hz dentro del juego, la sonda SDL selecciona el 
 
 La mediana de presentación bajó de 17,75 a 12,78 ms. El control registró aproximadamente 712 llamadas de dibujo por cuadro y la variante 654. Las colisiones variaron entre pasadas. La sonda admite `RE3_PORTLAND_RAIN=1` para activar la lluvia mediante la entrada habitual del juego en el perfil de diagnóstico.
 
-En la maniobra con lluvia a 59,936 Hz, ambas variantes conservaron una copia de escena en los 119 cuadros de la ventana. Se tomaron capturas en ambas. Esas ejecuciones sirven para inspeccionar el efecto, ya que la lectura del framebuffer altera la cadencia.
+En la maniobra con lluvia a 59,936 Hz, ambas variantes conservaron una copia de escena en los 119 cuadros de la ventana. Las capturas verificadas mostraron el Kuruma en el mismo tramo del puente, con lluvia, gotas en pantalla y el HUD. Esas ejecuciones sirven para inspeccionar el efecto, ya que la lectura del framebuffer altera la cadencia.
 
 En la maniobra instrumentada de streaming, `CStreaming::Update` registró p50 de 0,134 ms, p95 de 5,02 ms y p99 de 25,75 ms. En el peor cuadro de lógica, la actualización ocupó 29,18 de 31,11 ms. No se registraron esperas de `CdStreamSync` en esa ventana. Esto ubica los picos en la actualización del streaming y deja abierta la atribución a conversión, subida de texturas u otra parte de esa actualización.
 
