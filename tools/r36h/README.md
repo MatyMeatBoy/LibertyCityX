@@ -78,3 +78,25 @@ La ventana de diez segundos se alineó al primer cuadro con control del jugador.
 | 60 | 50,68 | 25,21 / 29,93 / 44,48 ms | 505 / 299 | 9.974 / 9.974 ms |
 
 En la pasada de referencia anterior a la corrección, con tope de 60, el juego avanzó 10.051 ms y sumar los pasos truncados por cuadro dio aproximadamente 9.801 ms. Los temporizadores de los scripts, el reloj visible de misión y el contador de vuelco de misión consumen ahora el avance entero del reloj del juego. El motor conserva la fracción entre cuadros y captura el avance antes de que una carga pueda llamar a `CTimer::Stop`. Las rutas de reproducción y grabación de persecución conservan su paso anterior. El tope de 60 sigue siendo diagnóstico.
+
+## Perfil de OpenGL ES en Portland
+
+`gl_trace.c` captura renderer y versión, draw calls, copias del color y compilaciones y enlaces de programas. La sonda se probó en AArch64 con los dos métodos de resolución de símbolos del paquete, SDL2 y GLFW. El SHA-256 de la sonda ARM64 de esta tanda es `2b0af2f94baa674cd7ecaf5fd93d845ab1b64b401d056b103a3c6f04ac54fd45`. Los tiempos miden el hilo que hizo la llamada y pueden incluir esperas del driver.
+
+```sh
+cc -shared -fPIC -O2 -Wall -Wextra -Werror tools/r36h/gl_trace.c -o /tmp/re3-gl-trace.so -ldl
+python3 tools/r36h/summarize_gl.py /ruta/privada/gl.csv --core /ruta/privada/core.csv
+```
+
+Poner la sonda GL en `LD_PRELOAD` después de la sonda de swap y antes del controlador de entrada. Aplicar `RE3_GL_TRACE` sólo al juego y usar una ruta de salida nueva. El analizador alinea ambas trazas al tramo con control.
+
+SDL2, OpenGL ES 3.2 por llvmpipe y tope diagnóstico de 60. Antes del primer swap hubo 40 compilaciones y 20 enlaces en cada pasada. Las llamadas de compilación, enlace y consulta de estado sumaron entre 65 y 85 ms. La ventana jugable registró unas 602 llamadas de dibujo por cuadro y cero llamadas de compilación o enlace. La actividad interna del driver se mide por separado.
+
+| Orden de corrida | Swaps/s | p95 / p99 / peor intervalo | Copias de escena por cuadro |
+| --- | ---: | --- | ---: |
+| Base 1 | 56,88 | 18,93 / 20,23 / 84,23 ms | 1 |
+| Candidata 1 | 51,39 | 24,57 / 28,72 / 92,44 ms | 0 |
+| Candidata 2 | 57,41 | 18,48 / 19,69 / 87,31 ms | 0 |
+| Base 2 | 55,37 | 19,71 / 24,76 / 83,44 ms | 1 |
+
+La candidata `91b48539` vive en la rama local `codex/r36h-droplet-copy`. Omite la copia cuando el efecto de gotas carece de geometría. Una prueba con una gota introducida en el build de diagnóstico registró una copia en los 77 cuadros con gota y cero en los 552 cuadros secos. La base hizo una copia en ambos periodos. En llvmpipe, buena parte del tiempo de la llamada de copia reapareció al hacer swap y la cadencia dio resultados mixtos. La rama principal de trabajo sigue usando la base. Cualquier promoción requiere comparar cadencia e imagen seca y mojada en Mali.
