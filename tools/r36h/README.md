@@ -193,6 +193,8 @@ En PC, `RE3_VK_SDL_SURFACE=1` permite ejecutar el mismo perfil bajo X11. El info
 
 Para comparar la precarga de pipelines, ejecutar dos pasadas con `RE3_VK_WORLD_PIPELINES=/ruta/privada/pipelines.txt`. La primera debe empezar con un archivo ausente y terminar normalmente para registrar los estados usados. Reutilizar ese archivo y el mismo ejecutable en la segunda. Conservar por separado el tiempo de arranque y la cadencia durante el recorrido.
 
+`RE3_VK_GPU_TRACE` escribe una traza separada de la cola Vulkan. `summarize_vk.py gpu.csv --core core.csv --duration 7` informa tiempos de arranque, de juego y del recorrido, con espera de valla, adquisición, envío y presentación por separado. El intervalo de GPU mide el trabajo enviado y puede incluir una dependencia de adquisición del swapchain.
+
 El lanzador de Ports conserva localmente el perfil de variantes en `ports/gta3/vulkan-pipelines.txt`. La primera sesión registra las variantes observadas y la siguiente intenta precargarlas. El archivo se genera en cada equipo y queda fuera del paquete.
 
 La prueba en llvmpipe registró 11 variantes en la primera pasada y confirmó la precarga de las 11 en la segunda. Ambas pasadas cerraron normalmente. El peor intervalo entre los primeros 20 cuadros del motor fue 111,45 ms y 116,78 ms, respectivamente. Queda por comprobar el efecto en Mali con repeticiones comparables.
