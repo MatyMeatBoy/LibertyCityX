@@ -49,3 +49,11 @@ Los tiempos son desde la carga de la sonda. La cabecera conserva el origen en na
 | Mando | `CPad::UpdatePads` corre al inicio del procesamiento. El lanzador configura SDL y GPTOKEYB. | Verificar entrada efectiva, flancos, ambos sticks, menús, conducción y pausa. |
 
 Primero reunir referencia física y medir el coste de la sonda. Si surgen huecos en juego, medir lógica, lista de render, draw, streaming, espera de cola y GPU. Evaluar precarga con los shaders observados y comparar Vulkan con el backend del paquete sólo con paridad de imagen y respaldo funcional. Las distribuciones de cadencia y los tirones de LosSantosx sirven como referencia en hardware comparable con la escena de cada juego identificada.
+
+## Arranque verificado en PC
+
+Con los datos del usuario y el overlay del paquete en una copia de trabajo, el build x86-64 original lanzó `SIGFPE` en `cMusicManager::Initialise` al calcular una posición de pista con duración cero. Con la corrección entró al menú y cerró normalmente. El audio de estas pruebas llevó salida nula de OpenAL.
+
+Al comenzar una partida faltaba `splash1.txd` y el cargador lo abría de nuevo en un bucle. La ruta de pantallas de carga intenta abrir el archivo una vez y, si falta, mantiene la imagen precargada. También se observó un bloqueo en `CdStreamSync` después de un cierre abrupto y con semáforos nombrados de la prueba anterior. El build de Linux usa los semáforos privados que ya tenía el port para Switch.
+
+Con los tres ajustes, la prueba automatizada por SDL alcanzó `GS_PLAYING_GAME`, inició la secuencia de apertura y salió normalmente en WSL con SDL2 y GLES por software. La sonda registró 1.327 swaps durante todo el arranque, menú y secuencia, sin pérdida de muestras. Los dos hooks de la sonda también se probaron en AArch64 con QEMU y el sysroot de PortMaster. Quedan pendientes el recorrido jugable, la referencia del paquete en la R36H y el contraste a 30/60 con audio físico, mando y progreso.

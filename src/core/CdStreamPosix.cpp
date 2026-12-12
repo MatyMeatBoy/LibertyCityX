@@ -30,15 +30,18 @@
 bool flushStream[MAX_CDCHANNELS];
 #endif
 
-#ifdef USE_UNNAMED_SEM
+#if defined(USE_UNNAMED_SEM) || defined(__linux__)
 
 #define RE3_SEM_OPEN(name, ...) re3_sem_open()
 sem_t*
 re3_sem_open(void)
 {
 	sem_t* sem = (sem_t*)malloc(sizeof(sem_t));
+	if (sem == nil)
+		return SEM_FAILED;
 	if (sem_init(sem, 0, 1) == -1) {
-		sem = SEM_FAILED;
+		free(sem);
+		return SEM_FAILED;
 	}
 
 	return sem;
