@@ -56,6 +56,10 @@ option(RE3_VULKAN_IM2D_CAPTURE "Enable capture of GLES Im2D draws for Vulkan com
 if(RE3_VULKAN_IM2D_CAPTURE)
     set_property(SOURCE fakerw/fake.cpp APPEND PROPERTY COMPILE_DEFINITIONS RE3_VULKAN_IM2D_CAPTURE)
 endif()
+option(RE3_VULKAN_ROAD_CAPTURE "Capture one road mesh for Vulkan comparison" OFF)
+if(RE3_VULKAN_ROAD_CAPTURE AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    set_property(SOURCE renderer/Renderer.cpp APPEND PROPERTY COMPILE_DEFINITIONS RE3_VULKAN_ROAD_CAPTURE)
+endif()
 
 if(${PROJECT}_AUDIO STREQUAL "OAL")
     find_package(OpenAL REQUIRED)

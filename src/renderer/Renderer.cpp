@@ -1,6 +1,11 @@
 #define WITHD3D
 #include "common.h"
 
+#if defined(RE3_VULKAN_ROAD_CAPTURE) && defined(LIBRW)
+#include <cstdio>
+#include <cstdlib>
+#endif
+
 #include "main.h"
 #include "Lights.h"
 #include "ModelInfo.h"
@@ -151,6 +156,57 @@ CRenderer::PreRender(void)
 	CShadows::RenderExtraPlayerShadows();
 }
 
+#if defined(RE3_VULKAN_ROAD_CAPTURE) && defined(LIBRW)
+static void CaptureRoadMesh(CEntity *entity)
+{
+	static const char *path = std::getenv("RE3_VK_ROAD_CAPTURE");
+	if (!path || !entity->m_rwObject || RwObjectGetType(entity->m_rwObject) != rpATOMIC)
+		return;
+	const auto *geometry = entity->GetAtomic()->geometry;
+	if (!geometry || !geometry->numMorphTargets || !geometry->triangles ||
+	    !geometry->morphTargets[0].vertices || geometry->numTriangles <= 0)
+		return;
+	const auto *vertices = geometry->morphTargets[0].vertices;
+	auto *file = std::fopen(path, "wb");
+	if (!file) {
+		std::perror(path);
+		path = nullptr;
+		return;
+	}
+	std::fprintf(file, "# re3 road model %d\n", entity->GetModelIndex());
+	const auto *uv = geometry->numTexCoordSets > 0 ? geometry->texCoords[0] : nullptr;
+	for (int i = 0; i < geometry->numVertices; ++i) {
+		const auto &v = vertices[i];
+		const auto color = geometry->colors ? geometry->colors[i] : rw::makeRGBA(255, 255, 255, 255);
+		std::fprintf(file, "v %.9g %.9g %.9g %.9g %.9g %.9g\n", v.x, v.y, v.z,
+		             color.red / 255.0, color.green / 255.0, color.blue / 255.0);
+		if (uv)
+			std::fprintf(file, "vt %.9g %.9g\n", uv[i].u, uv[i].v);
+	}
+	int currentMaterial = -1;
+	for (int i = 0; i < geometry->numTriangles; ++i) {
+		const auto &triangle = geometry->triangles[i];
+		if (currentMaterial != triangle.matId) {
+			currentMaterial = triangle.matId;
+			std::fprintf(file, "usemtl material_%d\n", currentMaterial);
+		}
+		std::fputs("f", file);
+		for (const auto index : triangle.v) {
+			std::fprintf(file, " %u", unsigned(index) + 1);
+			if (uv)
+				std::fprintf(file, "/%u", unsigned(index) + 1);
+		}
+		std::fputc('\n', file);
+	}
+	const bool writeFailed = std::ferror(file) != 0;
+	if (std::fclose(file) != 0 || writeFailed) {
+		std::perror(path);
+		std::remove(path);
+	}
+	path = nullptr;
+}
+#endif
+
 void
 CRenderer::RenderOneRoad(CEntity *e)
 {
@@ -162,6 +218,9 @@ CRenderer::RenderOneRoad(CEntity *e)
 	else
 #endif
 	{
+#if defined(RE3_VULKAN_ROAD_CAPTURE) && defined(LIBRW)
+		CaptureRoadMesh(e);
+#endif
 #ifdef EXTENDED_PIPELINES
 		CustomPipes::AttachGlossPipe(e->GetAtomic());
 #endif

@@ -51,12 +51,13 @@ bool CheckDisplay(const char *vertexSpv, const char *fragmentSpv, const std::vec
     re3::vulkan::Immediate immediate(panel);
     const bool checkDepth = !batches.empty() && std::getenv("RE3_VK_CHECK_DEPTH");
     const bool checkTexture = !batches.empty() && std::getenv("RE3_VK_CHECK_TEXTURE");
+    const bool replaySpatial = !batches.empty() && std::getenv("RE3_VK_REPLAY_IM3D");
     constexpr uint8_t texels[] = {
         255, 255, 255, 255, 0, 255, 0, 255,
         0, 255, 0, 255, 0, 255, 0, 255,
     };
-    if (vertexSpv && !immediate.Open(vertexSpv, fragmentSpv, checkDepth,
-                                    checkTexture ? texels : nullptr, {2, 2}))
+    if (vertexSpv && !immediate.Open(vertexSpv, fragmentSpv, checkDepth || replaySpatial,
+                                    checkTexture ? texels : nullptr, {2, 2}, replaySpatial))
         return false;
     auto farBatches = checkDepth ? batches : std::vector<Batch>{};
     for (auto &batch : farBatches)
@@ -135,7 +136,8 @@ bool CheckDisplay(const char *vertexSpv, const char *fragmentSpv, const std::vec
     std::printf("Vulkan display presented %u frames (%s)\n", frameCount,
                 vertexSpv ? "indexed draw" : "clear");
     if (!batches.empty())
-        std::printf("Captured librw Im2D batches per frame: %zu\n", batches.size());
+        std::printf("Captured librw %s batches per frame: %zu\n",
+                    replaySpatial ? "Im3D" : "Im2D", batches.size());
     if (checkDepth)
         std::puts("Depth check drew the opaque blue copies after the captured geometry");
     if (checkTexture)

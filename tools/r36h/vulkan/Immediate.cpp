@@ -86,13 +86,13 @@ Immediate::~Immediate()
 }
 
 bool Immediate::Open(const char *vertexSpv, const char *fragmentSpv, bool depthTest,
-                     const uint8_t *rgba, VkExtent2D textureExtent)
+                     const uint8_t *rgba, VkExtent2D textureExtent, bool spatial)
 {
     constexpr uint8_t white[] = {255, 255, 255, 255};
     if (!rgba)
         textureExtent = {1, 1};
-    return CreateBuffers() && CreateTexture(rgba ? rgba : white, textureExtent) && CreateDescriptors() &&
-           CreatePipeline(vertexSpv, fragmentSpv, depthTest);
+    return CreateBuffers() && CreateTexture(rgba ? rgba : white, textureExtent) &&
+           CreateDescriptors(spatial) && CreatePipeline(vertexSpv, fragmentSpv, depthTest, spatial);
 }
 
 bool Immediate::CreateBuffers()
@@ -221,7 +221,7 @@ bool Immediate::CreateTexture(const uint8_t *rgba, VkExtent2D extent)
     return success;
 }
 
-bool Immediate::CreateDescriptors()
+bool Immediate::CreateDescriptors(bool spatial)
 {
     const auto device = panel.Device();
     const VkDescriptorSetLayoutBinding bindings[] = {
@@ -265,6 +265,9 @@ bool Immediate::CreateDescriptors()
     ImmediateUniforms uniforms{};
     uniforms.alpha[1] = 2.0f;
     uniforms.fog[3] = 1.0f;
+    if (spatial)
+        for (unsigned axis = 0; axis < 4; ++axis)
+            uniforms.projection[axis * 5] = uniforms.view[axis * 5] = uniforms.world[axis * 5] = 1.0f;
     uniforms.transform[0] = 2.0f / extent.width;
     uniforms.transform[1] = -2.0f / extent.height;
     uniforms.transform[2] = -1.0f;
@@ -273,7 +276,7 @@ bool Immediate::CreateDescriptors()
     return true;
 }
 
-bool Immediate::CreatePipeline(const char *vertexSpv, const char *fragmentSpv, bool depthTest)
+bool Immediate::CreatePipeline(const char *vertexSpv, const char *fragmentSpv, bool depthTest, bool spatial)
 {
     const auto device = panel.Device();
     VkPipelineLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
@@ -293,7 +296,8 @@ bool Immediate::CreatePipeline(const char *vertexSpv, const char *fragmentSpv, b
         };
         const VkVertexInputBindingDescription binding{0, sizeof(ImmediateVertex), VK_VERTEX_INPUT_RATE_VERTEX};
         const VkVertexInputAttributeDescription attributes[] = {
-            {0, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(ImmediateVertex, x)},
+            {0, 0, spatial ? VK_FORMAT_R32G32B32_SFLOAT : VK_FORMAT_R32G32B32A32_SFLOAT,
+             offsetof(ImmediateVertex, x)},
             {2, 0, VK_FORMAT_R8G8B8A8_UNORM, offsetof(ImmediateVertex, r)},
             {5, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(ImmediateVertex, u)},
         };
