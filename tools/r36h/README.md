@@ -58,6 +58,8 @@ Una pareja v4 sin generación ambiental dio 499 comprobaciones y 5 restauracione
 
 La traza v5 distingue restauraciones anteriores al último subpaso y registra el tipo e índice de modelo de la última entidad bloqueante de cada cuadro. El informe cuenta cuadros por entidad. Los tipos de `CEntity` son edificio (1), vehículo (2), peatón (3), objeto (4) y entidad de sustitución (5).
 
+En la pareja v5 sin tráfico ambiental, el bloqueador del vehículo fue geometría estática del puente. El modelo 1202 dominó ambas pasadas y el 1206 apareció en 30 cuadros con el límite alto. Hubo 20 y 38 restauraciones tempranas con límites de 30 y 60, respectivamente. El informe conjunto alineó 201 y 180 muestras válidas de GPU en los dos recorridos, con p95 de 28,93 y 42,47 ms en llvmpipe. OpenAL no registró cortes de cola en esos recorridos con salida de audio nula. La segunda pasada no alcanzó 60 FPS efectivos y la salida audible queda pendiente de verificar en consola.
+
 ## Auditoría del reloj de juego
 
 | Contrato | Ruta observada | Prueba a igualdad de tiempo e input |
