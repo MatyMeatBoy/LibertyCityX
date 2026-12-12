@@ -53,6 +53,12 @@ static_assert(offsetof(VehicleUniforms, specularDirections) == 832);
 static_assert(offsetof(VehicleUniforms, specularColors) == 912);
 static_assert(sizeof(VehicleUniforms) == 992);
 
+struct alignas(16) LightmappedWorldUniforms {
+    WorldUniforms common;
+    std::array<float, 4> lightmap{};
+};
+static_assert(offsetof(LightmappedWorldUniforms, lightmap) == 800);
+
 struct alignas(16) SkinUniforms {
     WorldUniforms common;
     std::array<std::array<float, 16>, 64> bones{};

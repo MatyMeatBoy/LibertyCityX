@@ -27,7 +27,7 @@ namespace {
 constexpr uint32_t DrawCapacity = 8192;
 constexpr uint32_t SkinDrawCapacity = 1024;
 constexpr VkDeviceSize MeshCapacity = 32 * 1024 * 1024;
-enum Shader { Default, LocalLights, Vehicle, Skin, SkinLocalLights, ShaderCount };
+enum Shader { Default, LocalLights, Vehicle, Skin, SkinLocalLights, LightmappedWorld, ShaderCount };
 
 struct MeshDraw {
     VkDeviceSize vertexOffset;
@@ -220,7 +220,7 @@ bool NativeWorld::Open()
     const char *directory = std::getenv("RE3_VK_SHADER_DIR");
     const std::string root = directory && *directory ? directory : RE3_VK_SHADER_DIR;
     static constexpr const char *names[] = {"default", "default-local-lights", "gta3-vehicle", "skin",
-                                            "skin-local-lights"};
+                                            "skin-local-lights", "gta3-world"};
     for (size_t i = 0; i < ShaderCount; ++i) {
         shaders[i][0] = LoadModule(device, root + "/" + names[i] + ".vert.spv");
         shaders[i][1] = LoadModule(device, root + "/" + names[i] + ".frag.spv");
@@ -513,6 +513,8 @@ void NativeWorld::Draw(rw::Atomic &atomic)
         bool alpha = false;
         ResolveNativeRaster(CustomPipes::EnvMapTex, envmap, alpha);
     }
+    if (!skinned && CustomPipes::worldPipe && atomic.pipeline == CustomPipes::worldPipe && CustomPipes::LightmapEnable)
+        shader = LightmappedWorld;
 #endif
     WorldPipelineState state;
     state.colorFormat = panel.Format();
@@ -537,6 +539,7 @@ void NativeWorld::Draw(rw::Atomic &atomic)
     vkCmdSetViewport(commands, 0, 1, &viewport);
     vkCmdSetScissor(commands, 0, 1, &scissor);
     SkinUniforms skinData;
+    LightmappedWorldUniforms lightmapData;
     for (const auto &mesh : draw.meshes) {
         if (!mesh.material)
             continue;
@@ -554,8 +557,22 @@ void NativeWorld::Draw(rw::Atomic &atomic)
         auto base = white.Descriptor();
         bool textureAlpha = false;
         const bool textured = ResolveNativeRaster(material.texture, base, textureAlpha);
+        auto effect = envmap;
+#if defined(EXTENDED_PIPELINES)
+        if (shader == LightmappedWorld) {
+            float strength = 0.0f;
+            if (rw::MatFX::getEffects(mesh.material) == rw::MatFX::DUAL) {
+                auto *matfx = rw::MatFX::get(mesh.material);
+                bool alpha = false;
+                if (ResolveNativeRaster(matfx->getDualTexture(), effect, alpha))
+                    strength = CustomPipes::WorldLightmapBlend.Get() * CustomPipes::LightmapMult;
+            }
+            common.material = {1.0f, 1.0f, 1.0f, material.color.alpha / 255.0f};
+            lightmapData.lightmap = {strength, strength, strength, common.material[3]};
+        }
+#endif
         state.blend = mesh.alpha || textureAlpha || material.color.alpha != 255;
-        const auto set = Descriptor(base, envmap, skinned);
+        const auto set = Descriptor(base, effect, skinned);
         if (!set)
             continue;
         vkCmdBindVertexBuffers(commands, 0, 1, &meshBuffer, &mesh.vertexOffset);
@@ -577,9 +594,17 @@ void NativeWorld::Draw(rw::Atomic &atomic)
             uint32_t offset{};
             if (!pipeline)
                 continue;
-            if (skinned)
+            bool allocated;
+            if (skinned) {
                 skinData.common = common;
-            if (!(skinned ? skinUniforms.Append(skinData, offset) : uniforms.Append(data, offset)))
+                allocated = skinUniforms.Append(skinData, offset);
+            } else if (shader == LightmappedWorld) {
+                lightmapData.common = common;
+                allocated = uniforms.Append(lightmapData, offset);
+            } else {
+                allocated = uniforms.Append(data, offset);
+            }
+            if (!allocated)
                 continue;
             vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
             vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &set, 1, &offset);
