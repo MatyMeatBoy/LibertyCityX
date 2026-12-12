@@ -46,6 +46,21 @@ def duration_percentiles_ms(durations):
     }
 
 
+def presentation_returns(window):
+    ends = [int(row.get("present_end_ns", 0)) for row in window]
+    ends = [timestamp for timestamp in ends if timestamp]
+    if len(ends) < 101:
+        return None
+    intervals = [end - start for start, end in zip(ends, ends[1:])]
+    if min(intervals) <= 0:
+        raise ValueError("presentation return timestamps did not increase")
+    return {
+        "samples": len(intervals),
+        "per_s": len(intervals) * 1_000_000_000 / sum(intervals),
+        "interval_ms": {**duration_percentiles_ms(intervals), "max": max(intervals) / 1_000_000},
+    }
+
+
 def player_snapshot(row):
     return {
         "position": [float(row[axis]) for axis in ("x", "y", "z")],
@@ -111,16 +126,9 @@ def summarize(rows, cap, start, duration, require_control):
     }
     if "mission_step_ms" in first:
         report["mission_clock_step_ms"] = sum(int(row["mission_step_ms"]) for row in game)
-    present_ends = [int(row["present_end_ns"]) for row in window if int(row.get("present_end_ns", 0))]
-    if len(present_ends) >= 101:
-        intervals = [end - start for start, end in zip(present_ends, present_ends[1:])]
-        if min(intervals) <= 0:
-            raise ValueError("presentation return timestamps did not increase")
-        report["presentation_returns"] = {
-            "samples": len(intervals),
-            "per_s": len(intervals) * 1_000_000_000 / sum(intervals),
-            "interval_ms": {**duration_percentiles_ms(intervals), "max": max(intervals) / 1_000_000},
-        }
+    cadence = presentation_returns(window)
+    if cadence is not None:
+        report["presentation_returns"] = cadence
     if "stream_ns" in first:
         report["streaming"] = {
             "update_ms": percentiles_ms(window, "stream_ns"),

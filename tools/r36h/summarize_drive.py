@@ -8,7 +8,7 @@ import json
 import math
 from pathlib import Path
 
-from summarize_core import player_snapshot, read_trace
+from summarize_core import player_snapshot, presentation_returns, read_trace
 
 INPUTS = ("accelerate", "steering", "brake")
 
@@ -76,7 +76,7 @@ def summarize(initial, window, cap, require_impact):
     if elapsed_s <= 0:
         raise ValueError("invalid monotonic interval")
 
-    return {
+    report = {
         "configured_cap": cap,
         "vehicle_model": int(initial["vehicle"]),
         "samples": len(window),
@@ -95,6 +95,10 @@ def summarize(initial, window, cap, require_impact):
         "start": player_snapshot(initial),
         "end": player_snapshot(final),
     }
+    cadence = presentation_returns((initial, *window))
+    if cadence is not None:
+        report["presentation_returns"] = cadence
+    return report
 
 
 def compare_routes(routes):
