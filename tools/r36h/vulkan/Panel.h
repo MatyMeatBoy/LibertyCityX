@@ -3,6 +3,7 @@
 #include <vulkan/vulkan.h>
 
 #include <cstdint>
+#include <memory>
 #include <vector>
 
 #ifdef RE3_NATIVE_VULKAN
@@ -14,7 +15,7 @@ namespace re3::vulkan {
 class Panel
 {
 public:
-    Panel() = default;
+    Panel();
     ~Panel();
     Panel(const Panel &) = delete;
     Panel &operator=(const Panel &) = delete;
@@ -25,6 +26,7 @@ public:
 #endif
     bool BeginFrame();
     bool Present();
+    void SetGameplay(bool gameplay);
     VkCommandBuffer AllocateSecondary();
     bool CopyColorSamples(VkBuffer destination, VkDeviceSize offset, VkOffset2D sample);
 
@@ -47,6 +49,9 @@ private:
     bool OpenSwapchain();
     bool OpenCommands();
     bool OpenDepth();
+    void OpenGpuTrace();
+    struct GpuTrace;
+    std::unique_ptr<GpuTrace> gpuTrace;
 
     VkInstance instance = VK_NULL_HANDLE;
     VkPhysicalDevice physical = VK_NULL_HANDLE;

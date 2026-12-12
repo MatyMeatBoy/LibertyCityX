@@ -6,8 +6,13 @@
 #endif
 
 #include <algorithm>
+#include <chrono>
+#include <cinttypes>
 #include <cstdio>
+#include <cstdlib>
+#include <ctime>
 #include <limits>
+#include <string>
 
 namespace re3::vulkan {
 namespace {
@@ -86,10 +91,136 @@ void Transition(VkCommandBuffer commands, VkImage image, VkImageLayout before, V
 
 } // namespace
 
+struct Panel::GpuTrace {
+    struct Sample {
+        uint64_t startNs = 0, fenceWaitNs = 0, acquireNs = 0;
+        uint64_t submitNs = 0, presentNs = 0, presentEndNs = 0, gpuTicks = 0;
+        VkResult result = VK_NOT_READY;
+        bool gameplay = false, gpuValid = false;
+    };
+
+    static constexpr size_t Capacity = 32768;
+    explicit GpuTrace(const char *filename) : filename(filename) { rows.reserve(Capacity); }
+
+    static uint64_t Now()
+    {
+#ifdef __linux__
+        timespec ts{};
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        return uint64_t(ts.tv_sec) * 1000000000 + uint64_t(ts.tv_nsec);
+#else
+        using namespace std::chrono;
+        return uint64_t(duration_cast<nanoseconds>(steady_clock::now().time_since_epoch()).count());
+#endif
+    }
+
+    void Save()
+    {
+        if (rows.size() < Capacity)
+            rows.push_back(sample);
+        else
+            ++dropped;
+        sample = {};
+        submitted = false;
+    }
+
+    void Retire(VkDevice device, bool completed)
+    {
+        if (!submitted)
+            return;
+        if (completed) {
+            uint64_t values[4]{};
+            const auto flags = VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT;
+            // The existing frame fence has signaled, so do not pass WAIT_BIT.
+            if (vkGetQueryPoolResults(device, pool, 0, 2, sizeof(values), values,
+                                     2 * sizeof(uint64_t), flags) == VK_SUCCESS && values[1] && values[3]) {
+                const auto mask = validBits == 64 ? UINT64_MAX : (uint64_t(1) << validBits) - 1;
+                sample.gpuTicks = (values[2] - values[0]) & mask;
+                sample.gpuValid = true;
+            }
+        }
+        Save();
+    }
+
+    void Flush() const
+    {
+        FILE *file = std::fopen(filename.c_str(), "wx");
+        if (!file) {
+            std::perror("RE3_VK_GPU_TRACE");
+            return;
+        }
+        std::fprintf(file, "# re3 Vulkan GPU trace v1 timestamp_valid_bits=%u timestamp_period_ps=%" PRIu64 "\n",
+                     validBits, uint64_t(double(periodNs) * 1000.0 + 0.5));
+        std::fputs("# gpu_top_to_bottom_ns measures the submitted commands and may include an acquire-semaphore wait.\n"
+                   "frame,phase,frame_start_ns,present_end_ns,cpu_fence_wait_ns,cpu_acquire_ns,"
+                   "cpu_submit_ns,cpu_present_ns,vk_result,gpu_valid,gpu_ticks,gpu_top_to_bottom_ns\n", file);
+        for (size_t i = 0; i < rows.size(); ++i) {
+            const auto &r = rows[i];
+            std::fprintf(file, "%zu,%s,%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64
+                         ",%" PRIu64 ",%" PRIu64 ",%d,%d,%" PRIu64 ",%" PRIu64 "\n",
+                         i, r.gameplay ? "gameplay" : "startup", r.startNs, r.presentEndNs,
+                         r.fenceWaitNs, r.acquireNs, r.submitNs, r.presentNs, int(r.result), int(r.gpuValid),
+                         r.gpuTicks, uint64_t(double(r.gpuTicks) * periodNs + 0.5));
+        }
+        std::fprintf(file, "# samples=%zu dropped=%zu\n", rows.size(), dropped);
+        if (std::fclose(file) != 0)
+            std::perror("RE3_VK_GPU_TRACE");
+    }
+
+    std::string filename;
+    std::vector<Sample> rows;
+    Sample sample;
+    VkQueryPool pool = VK_NULL_HANDLE;
+    uint32_t validBits = 0;
+    float periodNs = 0;
+    size_t dropped = 0;
+    bool submitted = false, gameplay = false;
+};
+
+Panel::Panel() = default;
+
+void Panel::OpenGpuTrace()
+{
+    const char *filename = std::getenv("RE3_VK_GPU_TRACE");
+    if (!filename || !*filename)
+        return;
+    uint32_t queueCount = 0;
+    vkGetPhysicalDeviceQueueFamilyProperties(physical, &queueCount, nullptr);
+    std::vector<VkQueueFamilyProperties> queues(queueCount);
+    vkGetPhysicalDeviceQueueFamilyProperties(physical, &queueCount, queues.data());
+    VkPhysicalDeviceProperties properties{};
+    vkGetPhysicalDeviceProperties(physical, &properties);
+    if (family >= queueCount || queues[family].timestampValidBits == 0 ||
+        queues[family].timestampValidBits > 64 || properties.limits.timestampPeriod <= 0) {
+        std::fputs("RE3_VK_GPU_TRACE: selected graphics queue has no Vulkan timestamps\n", stderr);
+        return;
+    }
+    auto trace = std::make_unique<GpuTrace>(filename);
+    VkQueryPoolCreateInfo info{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+    info.queryType = VK_QUERY_TYPE_TIMESTAMP;
+    info.queryCount = 2;
+    if (!Check(vkCreateQueryPool(device, &info, nullptr, &trace->pool), "GPU timestamp query pool"))
+        return;
+    trace->validBits = queues[family].timestampValidBits;
+    trace->periodNs = properties.limits.timestampPeriod;
+    gpuTrace = std::move(trace);
+}
+
+void Panel::SetGameplay(bool gameplay)
+{
+    if (gpuTrace)
+        gpuTrace->gameplay = gameplay;
+}
+
 Panel::~Panel()
 {
     if (device) {
-        vkDeviceWaitIdle(device);
+        const auto idle = vkDeviceWaitIdle(device);
+        if (gpuTrace) {
+            gpuTrace->Retire(device, idle == VK_SUCCESS);
+            vkDestroyQueryPool(device, gpuTrace->pool, nullptr);
+            gpuTrace->Flush();
+        }
         if (depthView)
             vkDestroyImageView(device, depthView, nullptr);
         if (depthImage)
@@ -410,9 +541,12 @@ bool Panel::OpenCommands()
     VkSemaphoreCreateInfo semaphore{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
     VkFenceCreateInfo fence{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
     fence.flags = VK_FENCE_CREATE_SIGNALED_BIT;
-    return Check(vkAllocateCommandBuffers(device, &allocate, &commands), "vkAllocateCommandBuffers") &&
-           Check(vkCreateSemaphore(device, &semaphore, nullptr, &acquired), "acquire semaphore") &&
-           Check(vkCreateFence(device, &fence, nullptr, &frameFence), "frame fence");
+    if (!Check(vkAllocateCommandBuffers(device, &allocate, &commands), "vkAllocateCommandBuffers") ||
+        !Check(vkCreateSemaphore(device, &semaphore, nullptr, &acquired), "acquire semaphore") ||
+        !Check(vkCreateFence(device, &fence, nullptr, &frameFence), "frame fence"))
+        return false;
+    OpenGpuTrace();
+    return true;
 }
 
 VkCommandBuffer Panel::AllocateSecondary()
@@ -428,9 +562,21 @@ VkCommandBuffer Panel::AllocateSecondary()
 
 bool Panel::BeginFrame()
 {
+    const auto start = gpuTrace ? GpuTrace::Now() : 0;
     if (!Check(vkWaitForFences(device, 1, &frameFence, VK_TRUE, UINT64_MAX), "frame fence wait"))
         return false;
+    uint64_t acquireStart = 0;
+    if (gpuTrace) {
+        const auto waited = GpuTrace::Now() - start;
+        gpuTrace->Retire(device, true);
+        gpuTrace->sample.startNs = start;
+        gpuTrace->sample.fenceWaitNs = waited;
+        gpuTrace->sample.gameplay = gpuTrace->gameplay;
+        acquireStart = GpuTrace::Now();
+    }
     const auto result = vkAcquireNextImageKHR(device, swapchain, UINT64_MAX, acquired, VK_NULL_HANDLE, &imageIndex);
+    if (gpuTrace)
+        gpuTrace->sample.acquireNs = GpuTrace::Now() - acquireStart;
     if ((result != VK_SUBOPTIMAL_KHR && !Check(result, "vkAcquireNextImageKHR")) ||
         !Check(vkResetCommandBuffer(commands, 0), "command buffer reset"))
         return false;
@@ -438,6 +584,10 @@ bool Panel::BeginFrame()
     begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     if (!Check(vkBeginCommandBuffer(commands, &begin), "vkBeginCommandBuffer"))
         return false;
+    if (gpuTrace) {
+        vkCmdResetQueryPool(commands, gpuTrace->pool, 0, 2);
+        vkCmdWriteTimestamp(commands, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, gpuTrace->pool, 0);
+    }
     Transition(commands, images[imageIndex], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
                0, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
@@ -483,6 +633,8 @@ bool Panel::Present()
                copiedColor ? VK_PIPELINE_STAGE_TRANSFER_BIT : VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
                VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
                copiedColor ? VK_ACCESS_TRANSFER_READ_BIT : VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, 0);
+    if (gpuTrace)
+        vkCmdWriteTimestamp(commands, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, gpuTrace->pool, 1);
     if (!Check(vkEndCommandBuffer(commands), "vkEndCommandBuffer"))
         return false;
     const VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
@@ -494,8 +646,18 @@ bool Panel::Present()
     submit.pCommandBuffers = &commands;
     submit.signalSemaphoreCount = 1;
     submit.pSignalSemaphores = &rendered[imageIndex];
-    if (!Check(vkResetFences(device, 1, &frameFence), "frame fence reset") ||
-        !Check(vkQueueSubmit(queue, 1, &submit, frameFence), "vkQueueSubmit"))
+    if (!Check(vkResetFences(device, 1, &frameFence), "frame fence reset"))
+        return false;
+    const auto submitStart = gpuTrace ? GpuTrace::Now() : 0;
+    const auto submitted = vkQueueSubmit(queue, 1, &submit, frameFence);
+    if (gpuTrace) {
+        gpuTrace->sample.submitNs = GpuTrace::Now() - submitStart;
+        gpuTrace->sample.result = submitted;
+        gpuTrace->submitted = submitted == VK_SUCCESS;
+        if (!gpuTrace->submitted)
+            gpuTrace->Save();
+    }
+    if (!Check(submitted, "vkQueueSubmit"))
         return false;
     VkPresentInfoKHR present{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
     present.waitSemaphoreCount = 1;
@@ -503,7 +665,13 @@ bool Panel::Present()
     present.swapchainCount = 1;
     present.pSwapchains = &swapchain;
     present.pImageIndices = &imageIndex;
+    const auto presentStart = gpuTrace ? GpuTrace::Now() : 0;
     const auto result = vkQueuePresentKHR(queue, &present);
+    if (gpuTrace) {
+        gpuTrace->sample.presentEndNs = GpuTrace::Now();
+        gpuTrace->sample.presentNs = gpuTrace->sample.presentEndNs - presentStart;
+        gpuTrace->sample.result = result;
+    }
     return result == VK_SUBOPTIMAL_KHR || Check(result, "vkQueuePresentKHR");
 }
 

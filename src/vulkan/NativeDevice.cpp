@@ -648,6 +648,8 @@ void SetNativeGameplay(bool gameplay)
 {
     SetNativeRasterTraceGameplay(gameplay);
     context.gameplay = gameplay;
+    if (context.panel)
+        context.panel->SetGameplay(gameplay);
 }
 
 void SetNativeColorEffect(NativeColorEffect effect, const float *first, const float *second)
