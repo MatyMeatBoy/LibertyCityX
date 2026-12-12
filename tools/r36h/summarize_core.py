@@ -11,12 +11,16 @@ from pathlib import Path
 
 def read_trace(path):
     lines = path.read_text(encoding="ascii").splitlines()
-    if len(lines) < 4 or lines[0] != "# re3 frame trace v1":
+    if len(lines) < 4 or lines[0] not in {"# re3 frame trace v1", "# re3 frame trace v2"}:
         raise ValueError("invalid frame trace header")
     footer = re.fullmatch(r"# samples=(\d+) rejected=(\d+) cap=(\d+)", lines[-1])
     if not footer or int(footer[1]) != len(lines) - 3 or int(footer[2]) != 0:
         raise ValueError("incomplete frame trace or rejected samples")
-    rows = list(csv.DictReader(lines[1:-1], strict=True))
+    reader = csv.DictReader(lines[1:-1], strict=True)
+    stream_fields = {"stream_ns", "cd_wait_ns", "cd_wait_count", "stream_pending"}
+    if lines[0].endswith("v2") and not stream_fields <= set(reader.fieldnames or []):
+        raise ValueError("streaming fields are missing from a v2 frame trace")
+    rows = list(reader)
     for previous, current in zip(rows, rows[1:]):
         if int(previous["end_ns"]) > int(current["begin_ns"]):
             raise ValueError("frame callbacks overlap")
@@ -96,6 +100,13 @@ def summarize(rows, cap, start, duration, require_control):
     }
     if "mission_step_ms" in first:
         report["mission_clock_step_ms"] = sum(int(row["mission_step_ms"]) for row in game)
+    if "stream_ns" in first:
+        report["streaming"] = {
+            "update_ms": percentiles_ms(window, "stream_ns"),
+            "cd_wait_ms": percentiles_ms(window, "cd_wait_ns"),
+            "cd_wait_count": sum(int(row["cd_wait_count"]) for row in window),
+            "max_pending_after_update": max(int(row["stream_pending"]) for row in window),
+        }
     return report
 
 

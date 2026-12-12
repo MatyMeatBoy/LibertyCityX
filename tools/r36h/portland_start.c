@@ -6,7 +6,7 @@
 #include <stdlib.h>
 #include <time.h>
 
-/* PC diagnostic for a fresh profile. Offsets are from the first swap.
+/* SDL2 diagnostic for a fresh profile. Offsets are from the first swap.
  * Menu and cutscene input uses the normal SDL2 event path. */
 struct RouteEvent {
     Uint32 ms;
@@ -36,6 +36,7 @@ static const struct RouteEvent drive[] = {
     {27000, SDLK_s, SDL_KEYDOWN}, {28000, SDLK_s, SDL_KEYUP},
     {30000, 0, SDL_QUIT},
 };
+static const char rain_keys[] = "ilovescotland";
 
 static Uint32 play_delay_ms(void)
 {
@@ -104,6 +105,36 @@ static void capture(SDL_Window *window, const char *path)
         perror("portland_start: write capture");
 }
 
+int SDL_SetWindowDisplayMode(SDL_Window *window, const SDL_DisplayMode *mode)
+{
+    static int (*set_mode)(SDL_Window *, const SDL_DisplayMode *);
+    if (!set_mode) {
+        set_mode = (__typeof__(set_mode))dlsym(RTLD_NEXT, "SDL_SetWindowDisplayMode");
+        if (!set_mode)
+            abort();
+    }
+    if (!getenv("RE3_R36H_PANEL_60") || !mode || mode->w != 640 || mode->h != 480 ||
+        (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN_DESKTOP) != SDL_WINDOW_FULLSCREEN)
+        return set_mode(window, mode);
+
+    const int display = SDL_GetWindowDisplayIndex(window);
+    const int count = SDL_GetNumDisplayModes(display);
+    for (int i = 0; i < count; ++i) {
+        SDL_DisplayMode candidate;
+        if (SDL_GetDisplayMode(display, i, &candidate) == 0 &&
+            candidate.w == mode->w && candidate.h == mode->h && candidate.format == mode->format &&
+            candidate.refresh_rate == 60) {
+            if (set_mode(window, &candidate) == 0) {
+                fputs("portland_start: SDL selected 640x480@60\n", stderr);
+                return 0;
+            }
+            break;
+        }
+    }
+    fputs("portland_start: SDL 640x480@60 unavailable, using the requested mode\n", stderr);
+    return set_mode(window, mode);
+}
+
 void SDL_GL_SwapWindow(SDL_Window *window)
 {
     static void (*swap)(SDL_Window *);
@@ -111,7 +142,7 @@ void SDL_GL_SwapWindow(SDL_Window *window)
     static Uint32 start;
     static Uint32 play_delay;
     static const struct RouteEvent *play;
-    static size_t count;
+    static size_t rain_count, count;
     static const char *capture_path;
     if (!swap) {
         swap = (void (*)(SDL_Window *))dlsym(RTLD_NEXT, "SDL_GL_SwapWindow");
@@ -120,7 +151,13 @@ void SDL_GL_SwapWindow(SDL_Window *window)
         start = SDL_GetTicks();
         play_delay = play_delay_ms();
         play = getenv("RE3_PORTLAND_DRIVE") ? drive : walk;
-        count = SDL_arraysize(intro) + (play == drive ? SDL_arraysize(drive) : SDL_arraysize(walk));
+        if (getenv("RE3_PORTLAND_RAIN")) {
+            rain_count = (sizeof(rain_keys) - 1) * 2;
+            if (play_delay < 7000)
+                play_delay = 7000;
+        }
+        count = SDL_arraysize(intro) + rain_count +
+            (play == drive ? SDL_arraysize(drive) : SDL_arraysize(walk));
         capture_path = getenv("RE3_CAPTURE_PATH");
     }
     if (capture_path && *capture_path && SDL_GetTicks() - start >= 24000 + play_delay) {
@@ -130,18 +167,26 @@ void SDL_GL_SwapWindow(SDL_Window *window)
     swap(window);
     if (index == count)
         return;
-    const int in_intro = index < SDL_arraysize(intro);
-    const struct RouteEvent *next = in_intro
-        ? &intro[index] : &play[index - SDL_arraysize(intro)];
-    if (SDL_GetTicks() - start < next->ms + (in_intro ? 0 : play_delay))
+    const size_t play_start = SDL_arraysize(intro) + rain_count;
+    struct RouteEvent next;
+    if (index < SDL_arraysize(intro)) {
+        next = intro[index];
+    } else if (index < play_start) {
+        const size_t step = index - SDL_arraysize(intro);
+        next = (struct RouteEvent){21000 + 90 * (Uint32)step, rain_keys[step / 2],
+                                  step % 2 ? SDL_KEYUP : SDL_KEYDOWN};
+    } else {
+        next = play[index - play_start];
+    }
+    if (SDL_GetTicks() - start < next.ms + (index >= play_start ? play_delay : 0))
         return;
 
-    const Uint32 type = next->type;
+    const Uint32 type = next.type;
     SDL_Event event = {.type = type};
     if (type != SDL_QUIT) {
         event.key.state = type == SDL_KEYDOWN ? SDL_PRESSED : SDL_RELEASED;
-        event.key.keysym.sym = next->key;
-        event.key.keysym.scancode = SDL_GetScancodeFromKey(next->key);
+        event.key.keysym.sym = next.key;
+        event.key.keysym.scancode = SDL_GetScancodeFromKey(next.key);
     }
     if (SDL_PushEvent(&event) != 1) {
         fprintf(stderr, "portland_start: SDL event %zu failed\n", index);
@@ -152,7 +197,7 @@ void SDL_GL_SwapWindow(SDL_Window *window)
     if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0) {
         const uint64_t when = (uint64_t)ts.tv_sec * UINT64_C(1000000000) + (uint64_t)ts.tv_nsec;
         fprintf(stderr, "# route_event=%zu target_ms=%" PRIu32 " monotonic_ns=%" PRIu64 "\n",
-                index, next->ms, when);
+                index, next.ms, when);
     }
     ++index;
 }

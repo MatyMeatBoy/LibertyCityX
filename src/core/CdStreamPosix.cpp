@@ -20,6 +20,7 @@
 #endif
 
 #include "CdStream.h"
+#include "FrameProbe.h"
 #include "rwcore.h"
 #include "MemoryMgr.h"
 
@@ -389,6 +390,9 @@ CdStreamSync(int32 channel)
 			pChannel->bLocked = true;
 			pthread_kill(_gCdStreamThread, SIGUSR1);
 #endif
+#ifdef __linux__
+			FrameProbe::Section profile(FrameProbe::Phase::CdWait);
+#endif
 			while (pChannel->bLocked)
 				sem_wait(pChannel->pDoneSemaphore);
 		}
@@ -400,6 +404,9 @@ CdStreamSync(int32 channel)
 
 	if ( pChannel->nSectorsToRead != 0 )
 	{
+#ifdef __linux__
+		FrameProbe::Section profile(FrameProbe::Phase::CdWait);
+#endif
 		pChannel->bLocked = true;
 		while (pChannel->bLocked && pChannel->nSectorsToRead != 0){
 			sem_wait(pChannel->pDoneSemaphore);

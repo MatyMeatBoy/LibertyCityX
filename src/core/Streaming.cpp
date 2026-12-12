@@ -28,6 +28,7 @@
 #include "CutsceneMgr.h"
 #include "CdStream.h"
 #include "Streaming.h"
+#include "FrameProbe.h"
 #ifdef FIX_BUGS
 #include "Replay.h"
 #endif
@@ -304,6 +305,9 @@ uint64 timeProcessingDFF;
 void
 CStreaming::Update(void)
 {
+#ifdef __linux__
+	FrameProbe::Section profile(FrameProbe::Phase::Streaming);
+#endif
 	CEntity *train;
 	CStreamingInfo *si, *prev;
 	bool requestedSubway = false;

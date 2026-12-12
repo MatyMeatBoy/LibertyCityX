@@ -5,6 +5,21 @@
 class FrameProbe
 {
 public:
+	enum class Phase { Streaming, CdWait };
+	class Section
+	{
+	public:
+		explicit Section(Phase phase);
+		~Section();
+		Section(const Section &) = delete;
+		Section &operator=(const Section &) = delete;
+
+	private:
+		FrameProbe *probe;
+		Phase phase;
+		uint64 start = 0;
+	};
+
 	FrameProbe();
 	~FrameProbe();
 	void BeginGame();
@@ -14,6 +29,8 @@ public:
 	void EndPresent();
 
 private:
+	static thread_local FrameProbe *current;
+	FrameProbe *previous = nullptr;
 	bool active;
 	uint64 beginNs = 0;
 	uint64 gameBeginNs = 0;
@@ -21,5 +38,9 @@ private:
 	uint64 audioEndNs = 0;
 	uint64 presentBeginNs = 0;
 	uint64 presentEndNs = 0;
+	uint64 streamingNs = 0;
+	uint64 cdWaitNs = 0;
+	uint32 cdWaitCount = 0;
+	int32 streamPending = 0;
 };
 #endif

@@ -62,6 +62,8 @@ Con los tres ajustes, la prueba automatizada por SDL alcanzó `GS_PLAYING_GAME`,
 
 `RE3_FRAME_TRACE` escribe una traza de `Idle` al cerrar normalmente. Registra procesamiento de juego, audio, preparación y dibujo, retorno de presentación, reloj del juego, controles, misión, pose del jugador y posición de la cámara. Los tiempos absolutos de `CLOCK_MONOTONIC` se pueden alinear con la sonda externa de swap. `RE3_TEST_CAP=60` cambia el tope sólo en una ejecución con esta traza habilitada y limitador activo. Usar el mismo perfil inicial, opciones y entrada en ambas pasadas.
 
+La traza v2 también registra el tiempo de `CStreaming::Update`, las esperas del hilo principal en `CdStreamSync` y los modelos que siguen pendientes al acabar la actualización. Parte de las esperas puede estar incluida en el tiempo de actualización. El analizador sigue leyendo trazas v1.
+
 ```sh
 cc -shared -fPIC -O2 -Wall -Wextra -Werror tools/r36h/portland_start.c \
   -o /tmp/re3-portland-start.so -ldl -lSDL2
@@ -183,3 +185,14 @@ Con tope de 60, las medianas estuvieron en 22,67 ms para preparar y dibujar la e
 La variante de gotas de `91b48539`, aplicada sobre `474e73f6`, redujo las copias de escena de una por cuadro a cero durante una maniobra seca. Registró 26,06 swaps/s, p95 de 44,31 ms, p99 de 63,74 ms y peor intervalo de 67,29 ms. Las dos pasadas de control inmediatamente anterior y posterior dieron 23,25 y 23,18 swaps/s. La mediana de presentación fue de 13,27 ms frente a 17,37 y 20,06 ms. Los recuentos de dibujo y los contactos con tráfico variaron entre pasadas. Queda pendiente repetir la mejora y confirmar la imagen bajo lluvia en Mali.
 
 KMS anuncia dos modos DSI de 640 × 480 a 77,377903 y 59,935683 Hz con el mismo reloj de 29 MHz. Una prueba mínima SDL2/KMSDRM obtuvo intervalo 1 de `SDL_GL_GetSwapInterval` después de que `SDL_GL_SetSwapInterval(0)` devolviera éxito. El ICD dedicado enumeró Mali-G31 con Vulkan 1.3.303. Forzar Zink por variables de entorno aún devolvió el renderer nativo ARM OpenGL ES 3.2, por lo que esa ejecución sigue siendo una prueba GLES.
+
+Con el archivo de estado de `drm-refresh`, el panel cambió al modo listado de 59,936 Hz antes de cada arranque y volvió a 77,378 Hz al terminar. SDL eligió 77,378 Hz durante ambas pasadas. En ese modo efectivo, el control registró 22,14 swaps/s y la variante VAO 23,61. Sus medianas de render fueron 23,18 y 21,10 ms. El p99 de render subió de 29,11 a 34,02 ms con VAO. Esta prueba usa una maniobra con tráfico variable.
+
+Para mantener el modo de 59,936 Hz dentro del juego, la sonda SDL selecciona el modo anunciado de 640 × 480 con `RE3_R36H_PANEL_60=1` cuando el juego abre esa resolución a pantalla completa. El selector de panel guarda el modo previo con `drm-refresh set 59.935683 RUTA_ESTADO` y lo recupera con `drm-refresh restore RUTA_ESTADO`. Se comprobó el modo de 59,935683 Hz en DRM durante ambos ensayos y el retorno a 77,377903 Hz al salir.
+
+| Recorrido en seco a 59,936 Hz | Swaps/s | p95 | p99 | Peor intervalo | Copias de escena |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Control `474e73f6` | 21,98 | 64,17 ms | 95,81 ms | 102,45 ms | 1 por cuadro |
+| Variante de gotas `91b48539` sobre el control | 27,31 | 40,44 ms | 63,03 ms | 64,18 ms | 0 por cuadro |
+
+La mediana de presentación bajó de 17,75 a 12,78 ms. El control registró aproximadamente 712 llamadas de dibujo por cuadro y la variante 654. Las colisiones variaron entre pasadas. La sonda admite `RE3_PORTLAND_RAIN=1` para activar la lluvia mediante la entrada habitual del juego en el perfil de diagnóstico.
