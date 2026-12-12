@@ -4,7 +4,7 @@ project(re3_vulkan_display_check LANGUAGES CXX)
 find_package(SDL2 CONFIG REQUIRED)
 find_package(Vulkan REQUIRED)
 
-add_executable(re3-vulkan-display-check DisplayCheck.cpp Panel.cpp Immediate.cpp)
+add_executable(re3-vulkan-display-check DisplayCheck.cpp Panel.cpp Immediate.cpp Texture.cpp)
 target_compile_features(re3-vulkan-display-check PRIVATE cxx_std_17)
 target_link_libraries(re3-vulkan-display-check PRIVATE Vulkan::Vulkan)
 if(TARGET SDL2::SDL2)

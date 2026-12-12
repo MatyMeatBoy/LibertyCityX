@@ -1,0 +1,71 @@
+#pragma once
+
+#include <vulkan/vulkan.h>
+
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+
+namespace re3::vulkan {
+
+enum class TexturePixels { Rgba8, Bgra8, Rgb8, Pal8 };
+
+struct TextureMip {
+    const uint8_t *pixels;
+    size_t bytes;
+    size_t rowPitch;   // 0 means tightly packed
+};
+
+struct TextureSource {
+    VkExtent2D extent{};
+    std::vector<TextureMip> levels;
+    TexturePixels pixels = TexturePixels::Rgba8;
+    const uint8_t *paletteRgba = nullptr;
+    uint32_t paletteEntries = 0;
+    uint32_t filterAddressing = 0x1102;
+    bool bottomUp = false;
+    bool generateMipmaps = false;
+};
+
+// Owns the upload buffer. Destroy it only after the command buffer submission retires.
+class TextureStaging {
+public:
+    TextureStaging() = default;
+    ~TextureStaging();
+    TextureStaging(const TextureStaging &) = delete;
+    TextureStaging &operator=(const TextureStaging &) = delete;
+    void Reset();
+
+private:
+    friend class Texture;
+    VkDevice device = VK_NULL_HANDLE;
+    VkBuffer buffer = VK_NULL_HANDLE;
+    VkDeviceMemory memory = VK_NULL_HANDLE;
+};
+
+class Texture {
+public:
+    Texture() = default;
+    ~Texture();
+    Texture(const Texture &) = delete;
+    Texture &operator=(const Texture &) = delete;
+
+    // Records on a graphics command buffer, outside rendering. Inputs can be freed on return.
+    // Use a fresh texture and staging object, and submit on the graphics queue that samples it.
+    VkResult Upload(VkPhysicalDevice physical, VkDevice device, VkCommandBuffer commands,
+                    const TextureSource &source, TextureStaging &staging);
+    VkDescriptorImageInfo Descriptor() const;
+    uint32_t LevelCount() const { return levelCount; }
+    // Previously recorded uses must have retired before reset.
+    void Reset();
+
+private:
+    VkDevice device = VK_NULL_HANDLE;
+    VkImage image = VK_NULL_HANDLE;
+    VkDeviceMemory memory = VK_NULL_HANDLE;
+    VkImageView view = VK_NULL_HANDLE;
+    VkSampler sampler = VK_NULL_HANDLE;
+    uint32_t levelCount = 0;
+};
+
+} // namespace re3::vulkan

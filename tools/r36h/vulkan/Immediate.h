@@ -1,6 +1,9 @@
 #pragma once
 
 #include "Panel.h"
+#include "Texture.h"
+
+#include <memory>
 
 namespace re3::vulkan {
 
@@ -34,6 +37,7 @@ public:
     void BeginFrame();
     void BeginDraws(VkCommandBuffer target);
     void SetCamera(const float *projectionAndView);
+    void SetWorld(const float *world);
     bool Upload(const ImmediateVertex *vertices, uint32_t vertexCount, const uint16_t *indices,
                 uint32_t indexCount, Range &range);
     bool Draw(const Range &range, size_t material = 0);
@@ -44,14 +48,7 @@ public:
 
 private:
     bool CreateBuffers();
-    struct Texture {
-        VkImage image = VK_NULL_HANDLE;
-        VkDeviceMemory memory = VK_NULL_HANDLE;
-        VkImageView view = VK_NULL_HANDLE;
-        VkSampler sampler = VK_NULL_HANDLE;
-        VkDescriptorSet set = VK_NULL_HANDLE;
-    };
-    bool CreateTexture(Texture &texture, const ImmediateTexture &source);
+    bool CreateTextures(const std::vector<ImmediateTexture> &sources);
     bool CreateDescriptors(bool spatial, const float *matrices);
     bool CreatePipeline(const char *vertexSpv, const char *fragmentSpv, bool depthTest, bool spatial);
 
@@ -59,7 +56,8 @@ private:
     VkBuffer buffer = VK_NULL_HANDLE;
     VkDeviceMemory memory = VK_NULL_HANDLE;
     void *mapped = nullptr;
-    std::vector<Texture> textures;
+    std::vector<std::unique_ptr<Texture>> textures;
+    std::vector<VkDescriptorSet> materialSets;
     VkDescriptorSetLayout descriptorLayout = VK_NULL_HANDLE;
     VkDescriptorPool descriptorPool = VK_NULL_HANDLE;
     VkPipelineLayout layout = VK_NULL_HANDLE;
