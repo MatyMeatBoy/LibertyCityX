@@ -85,6 +85,7 @@ struct NativeWorld {
     VkDeviceSize usedMeshBytes = 0;
     std::unordered_map<rw::Geometry *, GeometryDraw> geometryThisFrame;
     std::map<std::tuple<ImageBinding, ImageBinding, bool>, VkDescriptorSet> descriptors;
+    std::vector<VkDescriptorSet> descriptorSets;
     std::map<PipelineKey, VkPipeline> pipelines;
     std::string profilePath;
     size_t warmedPipelines = 0;
@@ -404,8 +405,9 @@ void NativeWorld::BeginFrame()
     uniforms.Reset();
     skinUniforms.Reset();
     geometryThisFrame.clear();
+    // Panel::BeginFrame has retired every prior use. Keep pool allocations,
+    // but rewrite each set on its first use with this frame's resources.
     descriptors.clear();
-    vkResetDescriptorPool(panel.Device(), pool, 0);
     usedMeshBytes = 0;
 }
 
@@ -531,14 +533,19 @@ VkDescriptorSet NativeWorld::Descriptor(const VkDescriptorImageInfo &base, const
     auto it = descriptors.find(key);
     if (it != descriptors.end())
         return it->second;
-    VkDescriptorSetAllocateInfo allocation{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
-    allocation.descriptorPool = pool;
-    allocation.descriptorSetCount = 1;
-    allocation.pSetLayouts = &setLayout;
     const auto device = panel.Device();
-    VkDescriptorSet result{};
-    if (vkAllocateDescriptorSets(device, &allocation, &result) != VK_SUCCESS)
-        return VK_NULL_HANDLE;
+    const auto slot = descriptors.size();
+    if (slot == descriptorSets.size()) {
+        VkDescriptorSetAllocateInfo allocation{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+        allocation.descriptorPool = pool;
+        allocation.descriptorSetCount = 1;
+        allocation.pSetLayouts = &setLayout;
+        VkDescriptorSet set{};
+        if (vkAllocateDescriptorSets(device, &allocation, &set) != VK_SUCCESS)
+            return VK_NULL_HANDLE;
+        descriptorSets.push_back(set);
+    }
+    const auto result = descriptorSets[slot];
     auto buffer = (skinned ? skinUniforms : uniforms).Descriptor();
     VkWriteDescriptorSet writes[3]{};
     for (uint32_t i = 0; i < 3; ++i) {
