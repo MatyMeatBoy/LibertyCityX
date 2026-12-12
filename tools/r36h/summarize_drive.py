@@ -2,12 +2,15 @@
 """Check what the driving route actually exercised after entering the car."""
 
 import argparse
+from bisect import bisect_left
 import csv
 import json
 import math
 from pathlib import Path
 
 from summarize_core import player_snapshot, read_trace
+
+INPUTS = ("accelerate", "steering", "brake")
 
 
 def driving(row):
@@ -19,7 +22,7 @@ def speed(row):
     return math.hypot(*(float(row[f"vehicle_v{axis}"]) for axis in "xy"))
 
 
-def summarize(rows, cap, duration_ms, require_impact):
+def driving_window(rows, duration_ms):
     first = next(
         (i for i, row in enumerate(rows) if driving(row) and int(row["accelerate"]) > 0),
         None,
@@ -51,9 +54,14 @@ def summarize(rows, cap, duration_ms, require_impact):
 
     if len(window) < 60:
         raise ValueError("too few vehicle samples")
+    return initial, window
+
+
+def summarize(initial, window, cap, require_impact):
+    start_ms = int(initial["game_ms"])
     changes = {
         action: next((int(row["game_ms"]) - start_ms for row in window if int(row[action])), None)
-        for action in ("accelerate", "steering", "brake")
+        for action in INPUTS
     }
     if any(value is None for value in changes.values()):
         raise ValueError("trace is missing acceleration, steering, or brake input")
@@ -70,7 +78,7 @@ def summarize(rows, cap, duration_ms, require_impact):
 
     return {
         "configured_cap": cap,
-        "vehicle_model": int(model),
+        "vehicle_model": int(initial["vehicle"]),
         "samples": len(window),
         "window_monotonic_ns": [begin_ns, end_ns],
         "game_callbacks_per_s": len(window) / elapsed_s,
@@ -89,17 +97,72 @@ def summarize(rows, cap, duration_ms, require_impact):
     }
 
 
+def compare_routes(routes):
+    if routes[0][0]["vehicle"] != routes[1][0]["vehicle"]:
+        raise ValueError("comparison requires the same vehicle model")
+
+    series = []
+    inputs = []
+    for initial, window in routes:
+        origin = int(initial["game_ms"])
+        # If two callbacks share a millisecond, use the later state at that instant.
+        timeline = {int(row["game_ms"]) - origin: row for row in (initial, *window)}
+        series.append((list(timeline), list(timeline.values())))
+        events = []
+        previous = tuple(int(initial[name]) for name in INPUTS)
+        for time_ms, row in timeline.items():
+            state = tuple(int(row[name]) for name in INPUTS)
+            if state != previous:
+                events.append((time_ms, state))
+                previous = state
+        inputs.append(events)
+
+    same_inputs = [state for _, state in inputs[0]] == [state for _, state in inputs[1]]
+    report = {"input_sequence_matches": same_inputs, "input_events_ms_and_values": inputs, "input_fields": INPUTS}
+    if same_inputs:
+        report["max_input_timing_delta_ms"] = max(abs(a[0] - b[0]) for a, b in zip(*inputs))
+
+    def interpolate(series, time_ms, fields):
+        times, rows = series
+        right = bisect_left(times, time_ms)
+        if times[right] == time_ms:
+            return [float(rows[right][field]) for field in fields]
+        left = right - 1
+        fraction = (time_ms - times[left]) / (times[right] - times[left])
+        return [float(rows[left][field]) * (1 - fraction) + float(rows[right][field]) * fraction
+                for field in fields]
+
+    end_ms = min(times[-1] for times, _ in series)
+    checkpoint_ms = sorted({0, end_ms, *range(100, end_ms, 100)})
+    report["compared_through_game_ms"] = end_ms
+    for name, fields in (("position", ("x", "y", "z")), ("camera", ("camera_x", "camera_y", "camera_z")),
+                         ("vehicle_velocity", ("vehicle_vx", "vehicle_vy", "vehicle_vz"))):
+        differences = [math.dist(*(interpolate(run, t, fields) for run in series)) for t in checkpoint_ms]
+        report[f"{name}_distance_engine_units"] = {
+            "start": differences[0], "end": differences[-1], "max_sampled": max(differences),
+        }
+    return report
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("trace", type=Path)
     parser.add_argument("--duration", type=float, required=True, help="game-clock seconds")
     parser.add_argument("--require-impact", action="store_true")
+    parser.add_argument("--against", type=Path, help="compare a second trace at equal game-clock times")
     args = parser.parse_args()
     if not math.isfinite(args.duration) or args.duration <= 0:
         parser.error("duration must be finite and positive")
     try:
         rows, cap = read_trace(args.trace)
-        result = summarize(rows, cap, round(args.duration * 1000), args.require_impact)
+        duration_ms = round(args.duration * 1000)
+        route = driving_window(rows, duration_ms)
+        result = summarize(*route, cap, args.require_impact)
+        if args.against:
+            second_rows, second_cap = read_trace(args.against)
+            second_route = driving_window(second_rows, duration_ms)
+            result = {"trace": result, "against": summarize(*second_route, second_cap, args.require_impact),
+                      "comparison": compare_routes((route, second_route))}
         print(json.dumps(result, indent=2))
     except (OSError, ValueError, TypeError, IndexError, KeyError, csv.Error) as error:
         parser.error(str(error))

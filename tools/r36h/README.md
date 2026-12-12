@@ -154,6 +154,8 @@ La variable `RE3_PORTLAND_DRIVE=1` selecciona la ruta de conducción en `portlan
 python3 tools/r36h/summarize_drive.py /ruta/privada/core.csv --duration 7 --require-impact
 ```
 
+Para contrastar dos pasadas, añadir `--against /ruta/privada/otra-traza.csv`. El informe coteja todas las transiciones de aceleración, giro y freno, y contrasta posición, cámara y velocidad con puntos alineados por reloj de juego. Revisar el desfase de las entradas y el estado inicial antes de atribuir las diferencias al límite de cuadros.
+
 En WSL con llvmpipe, el recorrido a 640 × 480 dio 29,18 y 29,68 pasos de juego/s al solicitar 30 y 60. El mismo auto, modelo 111, empezó a 4 mm entre las dos posiciones registradas. Ambas pasadas recibieron un impacto con daño y mantuvieron activa la misión. A 320 × 240 se midieron 29,43–29,47 pasos/s con tope de 30 y 42,26–52,79 al solicitar 60. El daño varió también entre pasadas al mismo tope. Estos datos comprueban el recorrido y sus señales de control y colisión. El estado completo de tráfico y la equivalencia de físicas a 60 siguen abiertos.
 
 Con rasterizado desactivado en el diagnóstico de llvmpipe a 320 × 240, el umbral entero de 60 dejó un paso mínimo de 17,001 ms. Con el reloj de precisión completa, dos pasadas dieron 16,668 ms de mínimo. El cambio habilitó pasos menores de 17 ms, con cadencias de 49,56–55,03 pasos/s frente a 47,72–54,18 con el umbral entero. El límite habitual de 30 conserva su reloj anterior. Esta prueba verifica la cuantización del limitador en PC. La cadencia real del panel y la equivalencia de la simulación requieren medir la consola.
