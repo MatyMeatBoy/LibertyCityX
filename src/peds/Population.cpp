@@ -423,9 +423,7 @@ CPopulation::Update(bool spawnAmbientPeds)
 	if (!CReplay::IsPlayingBack()) {
 		ManagePopulation();
 		MoveCarsAndPedsOutOfAbandonedZones();
-		if (!spawnAmbientPeds)
-			return;
-		if (m_CountDownToPedsAtStart != 0) {
+		if (spawnAmbientPeds && m_CountDownToPedsAtStart != 0) {
 			if (--m_CountDownToPedsAtStart == 0)
 				GeneratePedsAtStartOfGame();
 		} else {
@@ -435,7 +433,7 @@ CPopulation::Update(bool spawnAmbientPeds)
 				+ ms_nNumGang2 + ms_nNumGang1;
 			ms_nTotalPeds = ms_nNumDummy + ms_nNumEmergency + ms_nNumCop
 				+ ms_nTotalGangPeds + ms_nNumCivFemale + ms_nNumCivMale;
-			if (!CCutsceneMgr::IsRunning()) {
+			if (spawnAmbientPeds && !CCutsceneMgr::IsRunning()) {
 				float pcdm = PedCreationDistMultiplier();
 				AddToPopulation(pcdm * (MIN_CREATION_DIST * TheCamera.GenerationDistMultiplier),
 					pcdm * ((MIN_CREATION_DIST + CREATION_RANGE) * TheCamera.GenerationDistMultiplier),
