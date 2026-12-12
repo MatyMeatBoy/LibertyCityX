@@ -208,3 +208,13 @@ En la maniobra con lluvia a 59,936 Hz, ambas variantes conservaron una copia de 
 En la maniobra instrumentada de streaming, `CStreaming::Update` registró p50 de 0,134 ms, p95 de 5,02 ms y p99 de 25,75 ms. En el peor cuadro de lógica, la actualización ocupó 29,18 de 31,11 ms. No se registraron esperas de `CdStreamSync` en esa ventana. Esto ubica los picos en la actualización del streaming y deja abierta la atribución a conversión, subida de texturas u otra parte de esa actualización.
 
 Con un frontend EGL/GBM de Mesa en una ruta temporal, Zink detectó el dispositivo Vulkan Mali-G31, pero el aviso de `fillModeNonSolid` y `shaderClipDistance` precedió al fallo de creación de la superficie GBM/EGL. El juego sigue usando el backend GLES del dispositivo.
+
+Otra tanda a 59,936 Hz comparó el cambio de gotas con dos variantes sobre el mismo cambio:
+
+| Build | Swaps/s | p95 | p99 | Peor intervalo | Mediana de render |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Gotas | 26,93 | 44,51 ms | 64,70 ms | 67,07 ms | 21,25 ms |
+| Gotas + VAO | 27,89 | 41,91 ms | 61,55 ms | 63,12 ms | 20,67 ms |
+| Gotas + ThinLTO | 28,25 | 40,72 ms | 62,05 ms | 64,53 ms | 20,55 ms |
+
+En una pasada aparte, la consulta de tiempo GPU produjo 965 muestras válidas en Mali. Las 188 muestras dentro de la maniobra dieron p50 de 11,73 ms, p95 de 12,88 ms y p99 de 13,74 ms. Los tiempos del hilo de render y el retorno de presentación se midieron en paralelo como magnitudes independientes. En esa pasada a 59,936 Hz, sus medianas fueron 21,07 y 13,26 ms respectivamente.
