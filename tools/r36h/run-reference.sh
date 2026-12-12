@@ -11,10 +11,25 @@ fi
 game=$(realpath -e "$1")
 probes=$(realpath -e "$2")
 result=$(realpath -m "$3")
-for file in re3 re3_gl re3.ini models/gta3.img data/gta3.dat; do
+vulkan=${RE3_REFERENCE_VULKAN:-0}
+game_inputs='re3 re3_gl re3.ini models/gta3.img data/gta3.dat'
+probe_inputs='swap_trace.so gl_trace.so'
+if [ "$vulkan" = 1 ]; then
+    : "${RE3_DIAGNOSTIC_BINARY:?Provide the native Vulkan executable}"
+    : "${RE3_VK_SHADER_DIR:?Provide the compiled Vulkan shaders}"
+    RE3_VK_SHADER_DIR=$(realpath -e "$RE3_VK_SHADER_DIR")
+    export RE3_VK_SHADER_DIR
+    if [ -n "${RE3_GPU_TRACE:-}" ] || [ "${RE3_REFERENCE_CAPTURE:-0}" = 1 ]; then
+        printf '%s\n' 'The GL timer and GL screen capture require a reference GL run.' >&2
+        exit 2
+    fi
+    game_inputs='re3.ini models/gta3.img data/gta3.dat'
+    probe_inputs=''
+fi
+for file in $game_inputs; do
     [ -r "$game/$file" ] || { printf 'Missing game input: %s\n' "$file" >&2; exit 1; }
 done
-for name in swap_trace.so gl_trace.so; do
+for name in $probe_inputs; do
     [ -r "$probes/$name" ] || { printf 'Missing probe: %s\n' "$name" >&2; exit 1; }
 done
 case "$result/" in
@@ -62,8 +77,11 @@ mkdir "$profile/game/userfiles" "$profile/game/mp3"
 cp "$game/re3.ini" "$profile/game/re3.ini"
 cd "$profile/game"
 
-# Match the decision in the supplied PortMaster launcher.
-if command -v glxinfo >/dev/null 2>&1 && glxinfo 2>/dev/null | grep -q 'OpenGL version string'; then
+if [ "$vulkan" = 1 ]; then
+    exe=re3
+    libdir=$game/libs
+# Match the decision in the supplied PortMaster launcher for its reference run.
+elif command -v glxinfo >/dev/null 2>&1 && glxinfo 2>/dev/null | grep -q 'OpenGL version string'; then
     exe=re3_gl
     libdir=$game
     if [ -r /sys/class/input/js0/device/name ]; then
@@ -86,7 +104,13 @@ fi
 sha256sum "$engine" "$game/re3.ini" > "$result/inputs.sha256"
 printf 'binary=%s\n' "$exe" > "$result/backend.txt"
 
-preload="$probes/swap_trace.so:$probes/gl_trace.so"
+if [ "$vulkan" = 1 ]; then
+    preload=''
+    export RE3_NATIVE_VULKAN_GAME=1 RE3_PORTLAND_VULKAN=1 RE3_FRAME_TRACE="$result/core.csv"
+    printf 'requested_backend=vulkan\n' >> "$result/backend.txt"
+else
+    preload="$probes/swap_trace.so:$probes/gl_trace.so"
+fi
 if [ -n "${RE3_GPU_TRACE:-}" ]; then
     if [ "$exe" != re3 ] || [ ! -r "$probes/gpu_trace.so" ]; then
         printf '%s\n' 'The GPU timer requires the SDL2 build and gpu_trace.so.' >&2
@@ -100,7 +124,7 @@ if [ "${RE3_REFERENCE_ROUTE:-}" = drive ]; then
         printf '%s\n' 'The recorded driving input requires the SDL2 build and portland_start.so.' >&2
         exit 1
     fi
-    preload="$preload:$probes/portland_start.so"
+    preload="${preload:+$preload:}$probes/portland_start.so"
     if [ "${RE3_REFERENCE_CAPTURE:-}" = 1 ]; then
         capture_path="$result/route.ppm"
         printf 'capture=enabled\n' >> "$result/backend.txt"
@@ -128,6 +152,11 @@ env HOME="$profile/home" XDG_DATA_HOME="$profile/home" XDG_CONFIG_HOME="$profile
     RE3_CAPTURE_PATH="$capture_path" \
     timeout -k 3s 65s "$engine" > "$result/game.log" 2>&1
 
-# A normal close flushes both probes.
-grep '^# samples=' "$result/swap.csv"
-head -n 3 "$result/gl.csv"
+# A normal close flushes the enabled probes.
+if [ "$vulkan" = 1 ]; then
+    grep -E '^Vulkan .+, [0-9]+x[0-9]+ at .+ Hz, plane [0-9]+$' "$result/game.log"
+    grep '^# samples=' "$result/core.csv"
+else
+    grep '^# samples=' "$result/swap.csv"
+    head -n 3 "$result/gl.csv"
+fi

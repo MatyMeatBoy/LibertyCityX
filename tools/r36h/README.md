@@ -164,6 +164,8 @@ Con rasterizado desactivado en el diagnóstico de llvmpipe a 320 × 240, el umbr
 
 El perfil copia las cachés que el juego puede reescribir, incluido el par `models/txd.img` y `models/txd.dir` cuando viene con los datos. En la consola, apuntar `TMPDIR` a un directorio Linux con espacio para ese par. `RE3_DIAGNOSTIC_BINARY` permite probar un ELF comprobado bajo el mismo perfil y conservar el hash del ejecutable activo en la traza.
 
+Para probar una compilación con arranque jugable en Vulkan, ejecutar el perfil con `RE3_REFERENCE_VULKAN=1`, `RE3_DIAGNOSTIC_BINARY` apuntando al ELF y `RE3_VK_SHADER_DIR` a sus shaders compilados. `RE3_REFERENCE_ROUTE=drive` conserva el guion de conducción mediante eventos SDL. El perfil comprueba la línea de Vulkan directo en `game.log` y guarda la traza de motor `core.csv`.
+
 ```sh
 RE3_REFERENCE_ROUTE=drive sh tools/r36h/run-reference.sh \
   /roms/ports-datos/gta3-referencia /ruta/sondas /tmp/gta3-base-01
