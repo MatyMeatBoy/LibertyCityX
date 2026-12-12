@@ -1,0 +1,36 @@
+--- a/src/gl/gl3device.cpp
++++ b/src/gl/gl3device.cpp
+@@ -1531,7 +1531,11 @@ static struct {
+ 	{ SDL_GL_CONTEXT_PROFILE_CORE, 2, 1 },
+ #endif
+ 	{ SDL_GL_CONTEXT_PROFILE_ES, 3, 2 },
++#ifdef RW_GL_USE_VAOS
++	{ SDL_GL_CONTEXT_PROFILE_ES, 3, 0 },
++#else
+ 	{ SDL_GL_CONTEXT_PROFILE_ES, 2, 0 },
++#endif
+ 	{ 0, 0, 0 },
+ };
+ 
+--- a/src/gl/gl3immed.cpp
++++ b/src/gl/gl3immed.cpp
+@@ -259,7 +259,7 @@ im3DTransform(void *vertices, int32 numVertices, Matrix *world, uint32 flags)
+ 		SetRenderStatePtr(TEXTURERASTER, nil);
+ 
+ #ifdef RW_GL_USE_VAOS
+-	glBindVertexArray(im2DVao);
++	glBindVertexArray(im3DVao);
+ #endif
+ 
+ 	glBindBuffer(GL_ARRAY_BUFFER, im3DVbo);
+--- a/src/gl/gl3pipe.cpp
++++ b/src/gl/gl3pipe.cpp
+@@ -31,7 +31,7 @@ freeInstanceData(Geometry *geometry)
+ 	glDeleteBuffers(1, &header->ibo);
+ 	glDeleteBuffers(1, &header->vbo);
+ #ifdef RW_GL_USE_VAOS
+-	glDeleteBuffers(1, &header->vao);
++	glDeleteVertexArrays(1, &header->vao);
+ #endif
+ 	rwFree(header->indexBuffer);
+ 	rwFree(header->vertexBuffer);

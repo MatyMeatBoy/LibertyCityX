@@ -86,13 +86,13 @@ def summarize(samples, start_ns, end_ns, refresh_hz):
 def driving_window(log_path, origin_ns):
     marks = {}
     pattern = re.compile(r"# route_event=\d+ target_ms=(22000|28000) monotonic_ns=(\d+)")
-    for line in log_path.read_text(encoding="utf-8", errors="replace").splitlines():
-        match = pattern.fullmatch(line)
-        if match:
-            target = int(match[1])
-            if target in marks:
-                raise ValueError("duplicate driving marker, expected one run per log")
-            marks[target] = int(match[2]) - origin_ns
+    # The renderer and streaming worker share this log with the input probe.
+    # A renderer message may precede a valid route marker on the same line.
+    for match in pattern.finditer(log_path.read_text(encoding="utf-8", errors="replace")):
+        target = int(match[1])
+        if target in marks:
+            raise ValueError("duplicate driving marker, expected one run per log")
+        marks[target] = int(match[2]) - origin_ns
     if len(marks) != 2 or not 0 <= marks[22000] < marks[28000]:
         raise ValueError("missing or invalid accelerator and brake-release markers")
     return marks[22000], marks[28000]

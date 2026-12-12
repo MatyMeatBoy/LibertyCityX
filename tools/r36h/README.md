@@ -121,6 +121,8 @@ CMAKE_BUILD_PARALLEL_LEVEL=7 bash tools/r36h/build-arm64.sh "$sysroot" "$overlay
 
 Los dos builds producen `src/re3` en sus respectivos directorios de salida. La variante SDL2/GLES corresponde a la ruta `re3` del lanzador. La variante GLFW/OpenGL de escritorio corresponde a `re3_gl`. El script imprime el SHA-256 de salida y deja el sysroot base y el submódulo intactos. Aplica el ajuste de librw sobre una copia dentro del directorio de compilación. En la ruta de escritorio, la declaración de shaders coincide con el contexto de OpenGL 3.3. Con SDL2 se verifica la creación del contexto antes de elegir un perfil y se continúa la lista de perfiles si el primero falla.
 
+`RE3_ARM64_VAOS=1` permite comparar la ruta VAO existente de librw en el build SDL2. Esa variante exige ES 3.0 o superior y corrige la vinculación de los vértices 3D inmediatos y la destrucción de VAO. Con QEMU y llvmpipe arrancó con ES 3.1, registró 18 swaps y cerró normalmente. El perfil habitual sigue disponible para la comparación.
+
 La opción de una muestra del juego significa MSAA desactivado. SDL2 solicita cero muestras y cero búferes de MSAA para ese caso. Así se corrigió el fallo al elegir una configuración EGL en la prueba de arranque. GLFW conserva la ruta de teclado X11 cuando su biblioteca la proporciona. Las variantes se prueban con el cargador ARM64 de Focal bajo QEMU y Xvfb. Esta comprobación cubre el arranque, 18 swaps y salida, con audio nulo. La carga, la cadencia, el mando y el audio del dispositivo deben medirse en la R36H.
 
 ## Recorrido de conducción
@@ -166,3 +168,18 @@ El ELF original y el INI coincidían con los del paquete. El ensayo de apertura 
 La adaptación `474e73f6` abrió una partida y cerró con normalidad usando SDL2, Mali-G31 y OpenGL ES 3.2. Dos pasadas sin captura pidieron 30 y 60 sobre el mismo modo de 77,38 Hz. En el tramo asociado a las marcas de entrada ambas devolvieron 27,43 swaps/s. El p95 fue 40,73 y 40,66 ms, el p99 fue 59,39 y 59,80 ms y los peores intervalos fueron 64,39 y 64,03 ms. El intento de seleccionar el modo de 59,94 Hz desde USBdiag dejó activo el modo anterior.
 
 El control del jugador se habilitó entre 19,53 y 19,76 s desde el primer swap, después del intento de entrar al coche programado en 17,8 s. Ambas pasadas caminaron. El tramo a pie mostró medianas de 19,4–19,5 ms de render y 15,9–16,0 ms en presentación, frente a 1,4 ms de lógica y 0,18 ms de servicio de audio. En siete segundos de juego hubo una copia de escena por cuadro, unas 603–605 llamadas de dibujo por cuadro y cero compilaciones o enlaces. Antes del primer swap, las llamadas de compilación y enlace sumaron unos 5,2 s. `RE3_PORTLAND_PLAY_DELAY_MS=3000` desplaza la entrada jugable y su captura sin cambiar la secuencia de menú, para repetir la maniobra de conducción en la consola.
+
+Con ese retraso, las dos pasadas entraron al modelo 111 y partieron casi paradas a 3,4 cm entre sí. Se registraron acelerador, giro, freno e impactos con daño en ambas. El golpe inicial ocurrió a 2.025 y 2.028 ms de reloj de juego. El reloj de misión acumuló los mismos 6.985 y 6.983 ms que el reloj de juego en sus respectivas ventanas. Las posiciones finales quedaron a unos 15 m entre sí y las tasas autoritativas fueron de 22,06 y 23,17 pasos/s. La pasada con tope de 60 registró 22,69 swaps/s, p95 de 58,35 ms, p99 de 71,10 ms y peor intervalo de 74,68 ms en la ventana de las marcas de entrada. Estas tasas todavía impiden verificar físicas a 60.
+
+En ventanas comparables de siete segundos de reloj de juego desde el inicio de la maniobra, la sonda registró estos retornos de presentación:
+
+| Tope | Swaps/s | p95 | p99 | Peor intervalo |
+| --- | ---: | ---: | ---: | ---: |
+| 30 | 22,04 | 64,41 ms | 92,55 ms | 100,68 ms |
+| 60 | 23,15 | 49,26 ms | 71,10 ms | 74,68 ms |
+
+Con tope de 60, las medianas estuvieron en 22,67 ms para preparar y dibujar la escena, 17,76 ms en presentación, 1,87 ms en lógica y 0,20 ms en servicio de audio. El p99 de lógica alcanzó 28,41 ms durante la conducción. La traza GL registró unas 663 llamadas de dibujo por cuadro y una copia de escena por cuadro. Estos tiempos del hilo incluyen esperas del driver.
+
+La variante de gotas de `91b48539`, aplicada sobre `474e73f6`, redujo las copias de escena de una por cuadro a cero durante una maniobra seca. Registró 26,06 swaps/s, p95 de 44,31 ms, p99 de 63,74 ms y peor intervalo de 67,29 ms. Las dos pasadas de control inmediatamente anterior y posterior dieron 23,25 y 23,18 swaps/s. La mediana de presentación fue de 13,27 ms frente a 17,37 y 20,06 ms. Los recuentos de dibujo y los contactos con tráfico variaron entre pasadas. Queda pendiente repetir la mejora y confirmar la imagen bajo lluvia en Mali.
+
+KMS anuncia dos modos DSI de 640 × 480 a 77,377903 y 59,935683 Hz con el mismo reloj de 29 MHz. Una prueba mínima SDL2/KMSDRM obtuvo intervalo 1 de `SDL_GL_GetSwapInterval` después de que `SDL_GL_SetSwapInterval(0)` devolviera éxito. El ICD dedicado enumeró Mali-G31 con Vulkan 1.3.303. Forzar Zink por variables de entorno aún devolvió el renderer nativo ARM OpenGL ES 3.2, por lo que esa ejecución sigue siendo una prueba GLES.
