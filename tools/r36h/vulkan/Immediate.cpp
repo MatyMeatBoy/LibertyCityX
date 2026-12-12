@@ -66,8 +66,9 @@ Immediate::~Immediate()
     if (!device)
         return;
     vkDeviceWaitIdle(device);
-    if (pipeline)
-        vkDestroyPipeline(device, pipeline, nullptr);
+    for (const auto pipeline : pipelines)
+        if (pipeline)
+            vkDestroyPipeline(device, pipeline, nullptr);
     if (layout)
         vkDestroyPipelineLayout(device, layout, nullptr);
     if (livePool)
@@ -90,6 +91,12 @@ bool Immediate::Open(const char *vertexSpv, const char *fragmentSpv, bool depthT
 {
     return sources.size() <= 64 && CreateBuffers() && CreateTextures(sources) &&
            CreateDescriptors(spatial, matrices, liveTextures) && CreatePipeline(vertexSpv, fragmentSpv, depthTest, spatial);
+}
+
+bool Immediate::OpenPrimitives(const char *vertexSpv, const char *fragmentSpv)
+{
+    allPrimitives = true;
+    return Open(vertexSpv, fragmentSpv, true, {}, false, nullptr, true);
 }
 
 bool Immediate::OpenUV2(const char *vertexSpv, const char *fragmentSpv)
@@ -347,8 +354,25 @@ bool Immediate::CreatePipeline(const char *vertexSpv, const char *fragmentSpv, b
         info.pColorBlendState = &blends;
         info.pDepthStencilState = &depth;
         info.layout = layout;
-        success = Check(vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &info, nullptr, &pipeline),
-                        "immediate pipeline");
+        const VkDynamicState depthState[] = {VK_DYNAMIC_STATE_DEPTH_TEST_ENABLE,
+            VK_DYNAMIC_STATE_DEPTH_WRITE_ENABLE, VK_DYNAMIC_STATE_DEPTH_COMPARE_OP};
+        VkPipelineDynamicStateCreateInfo dynamic{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
+        if (allPrimitives) {
+            dynamic.dynamicStateCount = sizeof(depthState) / sizeof(depthState[0]);
+            dynamic.pDynamicStates = depthState;
+            info.pDynamicState = &dynamic;
+        }
+        success = true;
+        for (uint32_t i = 0; i < pipelines.size(); ++i) {
+            if (!allPrimitives && i != VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST)
+                continue;
+            assembly.topology = VkPrimitiveTopology(i);
+            if (!Check(vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &info, nullptr, &pipelines[i]),
+                       "immediate pipeline")) {
+                success = false;
+                break;
+            }
+        }
     }
     if (fragment)
         vkDestroyShaderModule(device, fragment, nullptr);
@@ -389,14 +413,22 @@ void Immediate::SetEffectParameters(const float *first, const float *second)
         std::memcpy(base + offsetof(ImmediateUniforms, effectSecond), second, sizeof(ImmediateUniforms::effectSecond));
 }
 
-void Immediate::BeginDraws(VkCommandBuffer target)
+bool Immediate::BeginDraws(VkCommandBuffer target, VkPrimitiveTopology topology, bool depthTest, bool depthWrite)
 {
+    if (size_t(topology) >= pipelines.size() || !pipelines[topology])
+        return false;
     drawCommands = target;
     const VkDeviceSize vertexOffset = 0;
-    vkCmdBindPipeline(target, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+    vkCmdBindPipeline(target, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelines[topology]);
+    if (allPrimitives) {
+        vkCmdSetDepthTestEnable(target, depthTest || depthWrite);
+        vkCmdSetDepthWriteEnable(target, depthWrite);
+        vkCmdSetDepthCompareOp(target, depthTest ? VK_COMPARE_OP_LESS_OR_EQUAL : VK_COMPARE_OP_ALWAYS);
+    }
     vkCmdBindVertexBuffers(target, 0, 1, &buffer, &vertexOffset);
     vkCmdBindIndexBuffer(target, buffer, IndexStart, VK_INDEX_TYPE_UINT16);
     boundSet = VK_NULL_HANDLE;
+    return true;
 }
 
 bool Immediate::SampleColor(VkOffset2D sample)
@@ -434,14 +466,15 @@ bool Immediate::Upload(const ImmediateVertex *vertices, uint32_t vertexCount, co
 bool Immediate::UploadVertices(const void *vertices, uint32_t vertexCount, const uint16_t *indices,
                                uint32_t indexCount, Range &range)
 {
-    if (!vertexCount || !indexCount ||
+    if (!vertexCount || (indexCount && !indices) ||
         vertexCount > MaxVertices - usedVertices || indexCount > MaxIndices - usedIndices)
         return false;
     const auto vertexSize = dualTextures ? sizeof(ImmediateVertexUV2) : sizeof(ImmediateVertex);
-    range = {usedVertices * vertexSize, IndexStart + usedIndices * sizeof(*indices), indexCount};
+    range = {usedVertices * vertexSize, IndexStart + usedIndices * sizeof(*indices), indexCount, vertexCount};
     auto *base = static_cast<unsigned char *>(mapped);
     std::memcpy(base + range.vertexOffset, vertices, vertexCount * vertexSize);
-    std::memcpy(base + range.indexOffset, indices, indexCount * sizeof(*indices));
+    if (indexCount)
+        std::memcpy(base + range.indexOffset, indices, indexCount * sizeof(*indices));
     usedVertices += vertexCount;
     usedIndices += indexCount;
     return true;
@@ -501,9 +534,13 @@ bool Immediate::DrawWithSet(const Range &range, VkDescriptorSet set)
         vkCmdBindDescriptorSets(drawCommands, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &set, 0, nullptr);
         boundSet = set;
     }
-    vkCmdDrawIndexed(drawCommands, range.indexCount, 1,
-                     uint32_t((range.indexOffset - IndexStart) / sizeof(uint16_t)),
-                     int32_t(range.vertexOffset / (dualTextures ? sizeof(ImmediateVertexUV2) : sizeof(ImmediateVertex))), 0);
+    const uint32_t firstVertex = uint32_t(range.vertexOffset /
+        (dualTextures ? sizeof(ImmediateVertexUV2) : sizeof(ImmediateVertex)));
+    if (range.indexCount)
+        vkCmdDrawIndexed(drawCommands, range.indexCount, 1,
+                         uint32_t((range.indexOffset - IndexStart) / sizeof(uint16_t)), int32_t(firstVertex), 0);
+    else
+        vkCmdDraw(drawCommands, range.vertexCount, 1, firstVertex, 0);
     return true;
 }
 

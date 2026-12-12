@@ -116,7 +116,7 @@ def main():
         source_dir = args.game_shader_dir if name in GAME_VARIANTS else args.shader_dir
         vertex = (args.shader_dir / "header.vert").read_text() + "\n" + (source_dir / vs).read_text()
         fragment = (args.shader_dir / "header.frag").read_text() + "\n" + (source_dir / fs).read_text()
-        for stage, source in zip(("vert", "frag"), prepare(vertex, fragment, defines, point_size=name == "im3d")):
+        for stage, source in zip(("vert", "frag"), prepare(vertex, fragment, defines, point_size=name in ("im2d", "im3d"))):
             translated = args.output_dir / f"{name}.{stage}"
             translated.write_text(source, encoding="utf-8")
             subprocess.run([args.compiler, "-V", str(translated), "-o", str(translated.with_suffix(f".{stage}.spv"))],

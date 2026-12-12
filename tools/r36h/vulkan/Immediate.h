@@ -3,6 +3,7 @@
 #include "Panel.h"
 #include "Texture.h"
 
+#include <array>
 #include <memory>
 
 namespace re3::vulkan {
@@ -28,7 +29,7 @@ class Immediate
 public:
     struct Range {
         VkDeviceSize vertexOffset, indexOffset;
-        uint32_t indexCount;
+        uint32_t indexCount, vertexCount;
     };
     explicit Immediate(Panel &panel) : panel(panel) {}
     ~Immediate();
@@ -38,9 +39,11 @@ public:
     bool Open(const char *vertexSpv, const char *fragmentSpv, bool depthTest = false,
               const std::vector<ImmediateTexture> &sources = {},
               bool spatial = false, const float *matrices = nullptr, bool liveTextures = false);
+    bool OpenPrimitives(const char *vertexSpv, const char *fragmentSpv);
     bool OpenUV2(const char *vertexSpv, const char *fragmentSpv);
     bool BeginFrame();
-    void BeginDraws(VkCommandBuffer target);
+    bool BeginDraws(VkCommandBuffer target, VkPrimitiveTopology topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
+                    bool depthTest = true, bool depthWrite = true);
     void SetCamera(const float *projectionAndView);
     void SetWorld(const float *world);
     void SetEffectParameters(const float *first, const float *second = nullptr);
@@ -84,7 +87,8 @@ private:
     VkDescriptorPool livePool = VK_NULL_HANDLE;
     bool dualTextures = false;
     VkPipelineLayout layout = VK_NULL_HANDLE;
-    VkPipeline pipeline = VK_NULL_HANDLE;
+    std::array<VkPipeline, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN + 1> pipelines{};
+    bool allPrimitives = false;
     uint32_t usedVertices = 0;
     uint32_t usedIndices = 0;
     VkDescriptorSet boundSet = VK_NULL_HANDLE;

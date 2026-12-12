@@ -12,7 +12,6 @@
 #include <algorithm>
 #include <array>
 #include <limits>
-#include <numeric>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
@@ -380,52 +379,56 @@ uint32_t Im2DSamplerState()
     return filter | (addressU << 8) | (addressV << 12);
 }
 
-void DrawIndexed(rw::PrimitiveType primitive, void *vertices, rw::int32 vertexCount,
-                 void *indices, rw::int32 indexCount)
+void DrawIm2D(rw::PrimitiveType primitive, void *vertices, rw::int32 vertexCount,
+              const uint16_t *indices, rw::int32 count)
 {
+    constexpr VkPrimitiveTopology topologies[] = {
+        VK_PRIMITIVE_TOPOLOGY_MAX_ENUM,
+        VK_PRIMITIVE_TOPOLOGY_LINE_LIST, VK_PRIMITIVE_TOPOLOGY_LINE_STRIP,
+        VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP,
+        VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN, VK_PRIMITIVE_TOPOLOGY_POINT_LIST
+    };
+    constexpr rw::int32 minimumIndices[] = {0, 2, 2, 3, 3, 3, 1};
+    static_assert(rw::PRIMTYPELINELIST == 1 && rw::PRIMTYPEPOLYLINE == 2 &&
+                  rw::PRIMTYPETRILIST == 3 && rw::PRIMTYPETRISTRIP == 4 &&
+                  rw::PRIMTYPETRIFAN == 5 && rw::PRIMTYPEPOINTLIST == 6);
     if (context.failed || !context.rendering || !context.immediate || CameraIsOffscreen(context.camera) ||
-        !vertices || !indices || vertexCount <= 0 || indexCount < 3 ||
-        vertexCount > std::numeric_limits<uint16_t>::max()) {
-        Fail("this Im2D path requires a triangle mesh in an active camera");
+        !vertices || vertexCount <= 0 ||
+        vertexCount > std::numeric_limits<uint16_t>::max() || primitive < rw::PRIMTYPELINELIST ||
+        primitive > rw::PRIMTYPEPOINTLIST) {
+        Fail("invalid Im2D draw or camera");
         return;
     }
-    const auto *input = static_cast<const uint16_t *>(indices);
-    if (std::any_of(input, input + indexCount, [vertexCount](uint16_t i) { return i >= vertexCount; })) {
+    if (count < minimumIndices[primitive])
+        return;
+    if (primitive == rw::PRIMTYPELINELIST)
+        count -= count % 2;
+    else if (primitive == rw::PRIMTYPETRILIST)
+        count -= count % 3;
+    if (indices && std::any_of(indices, indices + count, [vertexCount](uint16_t i) { return i >= vertexCount; })) {
         Fail("Im2D index exceeds its vertex range");
         return;
     }
-    std::vector<uint16_t> triangles;
-    if (primitive == rw::PRIMTYPETRIFAN || primitive == rw::PRIMTYPETRISTRIP) {
-        triangles.reserve(size_t(indexCount - 2) * 3);
-        for (rw::int32 i = 2; i < indexCount; ++i) {
-            if (primitive == rw::PRIMTYPETRIFAN)
-                triangles.insert(triangles.end(), {input[0], input[i - 1], input[i]});
-            else if (i & 1)
-                triangles.insert(triangles.end(), {input[i - 1], input[i - 2], input[i]});
-            else
-                triangles.insert(triangles.end(), {input[i - 2], input[i - 1], input[i]});
-        }
-        input = triangles.data();
-        indexCount = static_cast<rw::int32>(triangles.size());
-    } else if (primitive != rw::PRIMTYPETRILIST || indexCount % 3 != 0) {
-        Fail("Im2D requires triangle lists, fans or strips");
+    static_assert(sizeof(ImmediateVertex) == sizeof(rw::gl3::Im2DVertex));
+    const auto *gpuVertices = static_cast<const ImmediateVertex *>(vertices);
+    const auto verticesToUpload = uint32_t(indices ? vertexCount : count);
+    const auto indicesToUpload = uint32_t(indices ? count : 0);
+    auto &immediate = context.colorEffect ? *context.colorEffect : *context.immediate;
+    if (!immediate.BeginDraws(context.panel->Commands(), topologies[primitive],
+                             GetState(rw::ZTESTENABLE), GetState(rw::ZWRITEENABLE))) {
+        Fail("could not bind the Im2D primitive pipeline");
         return;
     }
-    static_assert(sizeof(ImmediateVertex) == sizeof(rw::gl3::Im2DVertex));
-    std::vector<ImmediateVertex> gpuVertices(static_cast<size_t>(vertexCount));
-    std::memcpy(gpuVertices.data(), vertices, gpuVertices.size() * sizeof(ImmediateVertex));
-    auto &immediate = context.colorEffect ? *context.colorEffect : *context.immediate;
-    immediate.BeginDraws(context.panel->Commands());
     auto *raster = static_cast<rw::Raster *>(GetState(rw::TEXTURERASTER));
     if (!raster) {
-        if (!immediate.Draw(gpuVertices.data(), uint32_t(vertexCount), input, uint32_t(indexCount)))
+        if (!immediate.Draw(gpuVertices, verticesToUpload, indices, indicesToUpload))
             Fail("Im2D draw exceeded the frame buffer");
         return;
     }
     VkDescriptorImageInfo image{};
     bool alpha = false;
     if (!ResolveNativeRaster(raster, Im2DSamplerState(), image, alpha) ||
-        !immediate.DrawTextured(gpuVertices.data(), uint32_t(vertexCount), input, uint32_t(indexCount), image)) {
+        !immediate.DrawTextured(gpuVertices, verticesToUpload, indices, indicesToUpload, image)) {
         Fail("could not record the textured Im2D draw");
         return;
     }
@@ -433,26 +436,45 @@ void DrawIndexed(rw::PrimitiveType primitive, void *vertices, rw::int32 vertexCo
     context.colorEffectDraws += context.colorEffect != nullptr;
 }
 
-void DrawTriangle(void *vertices, rw::int32 vertexCount, rw::int32 a, rw::int32 b, rw::int32 c)
+void DrawIndexed(rw::PrimitiveType primitive, void *vertices, rw::int32 vertexCount,
+                 void *indices, rw::int32 indexCount)
 {
-    if (a < 0 || b < 0 || c < 0 || a >= vertexCount || b >= vertexCount || c >= vertexCount ||
-        vertexCount > std::numeric_limits<uint16_t>::max()) {
-        Fail("Im2D triangle index exceeds its vertex range");
+    if (!indices && indexCount > 0) {
+        Fail("Im2D indexed draw requires indices");
         return;
     }
-    uint16_t indices[] = {uint16_t(a), uint16_t(b), uint16_t(c)};
-    DrawIndexed(rw::PRIMTYPETRILIST, vertices, vertexCount, indices, 3);
+    DrawIm2D(primitive, vertices, vertexCount, static_cast<const uint16_t *>(indices), indexCount);
+}
+
+template <size_t N>
+void DrawIm2DSelection(rw::PrimitiveType primitive, void *vertices, rw::int32 vertexCount,
+                       const std::array<rw::int32, N> &indices)
+{
+    if (!vertices || std::any_of(indices.begin(), indices.end(),
+        [vertexCount](rw::int32 i) { return i < 0 || i >= vertexCount; })) {
+        Fail("Im2D helper index exceeds its vertex range");
+        return;
+    }
+    const auto *source = static_cast<const rw::gl3::Im2DVertex *>(vertices);
+    std::array<rw::gl3::Im2DVertex, N> selected;
+    for (size_t i = 0; i < N; ++i)
+        selected[i] = source[indices[i]];
+    DrawIm2D(primitive, selected.data(), rw::int32(N), nullptr, rw::int32(N));
+}
+
+void DrawLine(void *vertices, rw::int32 vertexCount, rw::int32 a, rw::int32 b)
+{
+    DrawIm2DSelection(rw::PRIMTYPELINELIST, vertices, vertexCount, std::array{a, b});
+}
+
+void DrawTriangle(void *vertices, rw::int32 vertexCount, rw::int32 a, rw::int32 b, rw::int32 c)
+{
+    DrawIm2DSelection(rw::PRIMTYPETRILIST, vertices, vertexCount, std::array{a, b, c});
 }
 
 void DrawPrimitive(rw::PrimitiveType primitive, void *vertices, rw::int32 vertexCount)
 {
-    if (vertexCount <= 0 || vertexCount > std::numeric_limits<uint16_t>::max()) {
-        Fail("Im2D vertex count exceeds its 16-bit index range");
-        return;
-    }
-    std::vector<uint16_t> indices(static_cast<size_t>(vertexCount));
-    std::iota(indices.begin(), indices.end(), uint16_t(0));
-    DrawIndexed(primitive, vertices, vertexCount, indices.data(), vertexCount);
+    DrawIm2D(primitive, vertices, vertexCount, nullptr, vertexCount);
 }
 
 void DestroyProbeCamera(rw::Camera *camera)
@@ -541,7 +563,7 @@ rw::Device nativeDevice = {
     RenderRasterFast,
     SetState,
     GetState,
-    [](void *, rw::int32, rw::int32, rw::int32) { Fail("Im2D lines are pending"); },
+    DrawLine,
     DrawTriangle,
     DrawPrimitive,
     DrawIndexed,
@@ -597,7 +619,9 @@ bool StartNativeGraphics()
         return renderer->Open((prefix + ".vert.spv").c_str(), (prefix + ".frag.spv").c_str(),
                               useDepth, {}, false, nullptr, true);
     };
-    if (!openImmediate(context.immediate, "im2d", true) ||
+    context.immediate = std::make_unique<Immediate>(*context.panel);
+    if (!context.immediate->OpenPrimitives((shaderDir + "/im2d.vert.spv").c_str(),
+                                           (shaderDir + "/im2d.frag.spv").c_str()) ||
         (NativeGameRequested() && (!openImmediate(context.colorEffects[0], "gta3-color-filter", false) ||
                                    !openImmediate(context.colorEffects[1], "gta3-contrast", false))))
         Fail("could not load the Im2D or color effect SPIR-V shaders");
@@ -726,6 +750,16 @@ int RunNativeDeviceProbe(rw::EngineOpenParams &parameters)
                 rw::im3d::Transform(sprite, 3, nullptr, rw::im3d::EVERYTHING | rw::im3d::ALLOPAQUE);
                 rw::im3d::RenderPrimitive(rw::PRIMTYPETRILIST);
                 rw::im3d::End();
+            }
+            if (i == 0 && !context.failed) {
+                rw::im2d::RenderLine(vertices, 3, 0, 1);
+                rw::im2d::RenderTriangle(vertices, 3, 0, 1, 2);
+                rw::im2d::RenderPrimitive(rw::PRIMTYPELINELIST, vertices, 2);
+                rw::im2d::RenderPrimitive(rw::PRIMTYPEPOLYLINE, vertices, 3);
+                rw::im2d::RenderPrimitive(rw::PRIMTYPEPOINTLIST, vertices, 3);
+                rw::im2d::RenderPrimitive(rw::PRIMTYPETRILIST, vertices, 3);
+                rw::im2d::RenderIndexedPrimitive(rw::PRIMTYPETRISTRIP, vertices, 3, indices, 3);
+                rw::im2d::RenderIndexedPrimitive(rw::PRIMTYPETRIFAN, vertices, 3, indices, 3);
             }
             if (!context.failed && capture && (i & 1)) {
                 rw::Raster::pushContext(capture);
