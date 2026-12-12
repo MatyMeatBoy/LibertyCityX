@@ -264,8 +264,9 @@ cMusicManager::Initialise()
 		}
 
 		for (int i = 0; i < TOTAL_STREAMED_SOUNDS; i++) {
-			m_aTracks[i].m_nLength = SampleManager.GetStreamedFileLength(i);
-			m_aTracks[i].m_nPosition = pos * AudioManager.m_anRandomTable[i % 5] % m_aTracks[i].m_nLength;
+			const uint32 length = SampleManager.GetStreamedFileLength(i);
+			m_aTracks[i].m_nLength = length;
+			m_aTracks[i].m_nPosition = length ? pos * AudioManager.m_anRandomTable[i % 5] % length : 0;
 			m_aTracks[i].m_nLastPosCheckTimer = CTimer::GetTimeInMillisecondsPauseMode();
 		}
 
@@ -398,7 +399,8 @@ cMusicManager::SetRadioChannelByScript(uint8 station, int32 pos)
 	if (m_bIsInitialised && station < RADIO_OFF) {
 		m_bRadioSetByScript = TRUE;
 		m_nRadioStationScript = station;
-		m_nRadioPosition = pos == -1 ? -1 : pos % m_aTracks[station].m_nLength;
+		const uint32 length = m_aTracks[station].m_nLength;
+		m_nRadioPosition = pos == -1 || !length ? -1 : pos % length;
 	}
 }
 
@@ -794,14 +796,18 @@ cMusicManager::StopCutSceneMusic(void)
 uint32
 cMusicManager::GetTrackStartPos(uint8 track)
 {
+	const uint32 length = m_aTracks[track].m_nLength;
+	if (!length)
+		return 0;
+
 	uint32 pos = m_aTracks[track].m_nPosition;
 	if (CTimer::GetTimeInMillisecondsPauseMode() > m_aTracks[track].m_nLastPosCheckTimer)
 		pos += Min(CTimer::GetTimeInMillisecondsPauseMode() - m_aTracks[track].m_nLastPosCheckTimer, 90000);
 	else
 		m_aTracks[track].m_nLastPosCheckTimer = CTimer::GetTimeInMillisecondsPauseMode();
 
-	if (pos > m_aTracks[track].m_nLength)
-		pos %= m_aTracks[track].m_nLength;
+	if (pos > length)
+		pos %= length;
 	return pos;
 }
 
