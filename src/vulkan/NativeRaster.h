@@ -18,6 +18,17 @@ VkResult UploadNativeRasters(VkPhysicalDevice physical, VkDevice device, VkComma
 bool ResolveNativeRaster(rw::Texture *texture, VkDescriptorImageInfo &descriptor, bool &hasAlpha);
 bool ResolveNativeRaster(rw::Raster *raster, uint32_t filterAddressing,
                          VkDescriptorImageInfo &descriptor, bool &hasAlpha);
+
+// Call outside rendering. Offscreen color uses the same bottom-up convention as
+// librw textures. Use a negative viewport height when rendering into it.
+VkResult PrepareNativeCameraRaster(rw::Raster *raster, VkPhysicalDevice physical, VkDevice device,
+                                   VkCommandBuffer commands, VkFormat format, VkImageView &view);
+bool FinishNativeCameraRaster(rw::Raster *raster, VkCommandBuffer commands);
+// sourceRect and destinationOffset use top-left-origin coordinates.
+VkResult CopyNativeCameraRaster(rw::Raster *destination, VkPhysicalDevice physical, VkDevice device,
+                                VkCommandBuffer commands, VkImage source, VkFormat sourceFormat,
+                                VkImageLayout sourceLayout, VkRect2D sourceRect,
+                                VkOffset2D destinationOffset);
 void ReleaseNativeRasters();
 
 } // namespace re3::vulkan

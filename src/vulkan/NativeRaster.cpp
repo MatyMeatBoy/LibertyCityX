@@ -3,6 +3,7 @@
 #ifdef RE3_NATIVE_VULKAN
 #include <rw.h>
 
+#include "CameraRaster.h"
 #include "Texture.h"
 
 #include <algorithm>
@@ -29,6 +30,7 @@ struct RasterData
 {
     std::vector<Mip> mips;
     std::unique_ptr<Texture> gpu;
+    std::unique_ptr<CameraRaster> camera;
     int locked = -1;
     bool dirty = false;
     bool alpha = false;
@@ -38,6 +40,7 @@ struct RasterData
 std::unordered_map<Raster *, RasterData> rasters;
 std::vector<std::unique_ptr<TextureStaging>> staging;
 std::vector<std::unique_ptr<Texture>> retired;
+std::vector<std::unique_ptr<CameraRaster>> retiredCameras;
 std::map<std::pair<uint32_t, uint32_t>, VkSampler> samplers;
 VkDevice samplerDevice = VK_NULL_HANDLE;
 rw::bool32 palettedD3D8Rasters = 1;
@@ -49,6 +52,8 @@ void *DestroyRaster(void *object, rw::int32, rw::int32)
     if (found != rasters.end()) {
         if (found->second.gpu)
             retired.push_back(std::move(found->second.gpu));
+        if (found->second.camera)
+            retiredCameras.push_back(std::move(found->second.camera));
         rasters.erase(found);
     }
     return object;
@@ -61,11 +66,11 @@ Raster *CreateRaster(Raster *raster)
         return raster;
     }
     if (raster->type == Raster::CAMERA || raster->type == Raster::ZBUFFER ||
+        raster->type == Raster::CAMERATEXTURE ||
         (raster->flags & Raster::DONTALLOCATE))
         return raster;
 
-    if (raster->type != Raster::TEXTURE && raster->type != Raster::NORMAL &&
-        raster->type != Raster::CAMERATEXTURE) {
+    if (raster->type != Raster::TEXTURE && raster->type != Raster::NORMAL) {
         raster->destroy();
         return nullptr;
     }
@@ -172,7 +177,7 @@ rw::bool32 FindRasterFormat(rw::Image *image, rw::int32 type, rw::int32 *width,
                            rw::int32 *height, rw::int32 *depth, rw::int32 *format)
 {
     if (!SupportedImage(image) ||
-        (type != Raster::TEXTURE && type != Raster::NORMAL && type != Raster::CAMERATEXTURE))
+        (type != Raster::TEXTURE && type != Raster::NORMAL))
         return 0;
     *width = image->width;
     *height = image->height;
@@ -227,6 +232,35 @@ rw::Image *ToImage(Raster *raster)
     return image;
 }
 
+VkResult FindCameraRaster(Raster *raster, VkPhysicalDevice physical, VkDevice device,
+                          VkFormat format, CameraRaster *&camera)
+{
+    if (raster && raster->parent != raster)
+        raster = raster->parent;
+    if (!raster || raster->width <= 0 || raster->height <= 0 ||
+        (raster->type != Raster::CAMERATEXTURE && raster->type != Raster::ZBUFFER))
+        return VK_ERROR_INITIALIZATION_FAILED;
+
+    auto &data = rasters[raster];
+    if (!data.camera) {
+        VkImageAspectFlags aspects = VK_IMAGE_ASPECT_COLOR_BIT;
+        if (raster->type == Raster::ZBUFFER) {
+            aspects = VK_IMAGE_ASPECT_DEPTH_BIT;
+            if (format == VK_FORMAT_D16_UNORM_S8_UINT || format == VK_FORMAT_D24_UNORM_S8_UINT ||
+                format == VK_FORMAT_D32_SFLOAT_S8_UINT)
+                aspects |= VK_IMAGE_ASPECT_STENCIL_BIT;
+        }
+        auto opened = std::make_unique<CameraRaster>();
+        const VkExtent2D extent{uint32_t(raster->width), uint32_t(raster->height)};
+        const VkResult result = opened->Open(physical, device, extent, format, aspects);
+        if (result != VK_SUCCESS)
+            return result;
+        data.camera = std::move(opened);
+    }
+    camera = data.camera.get();
+    return camera->Format() == format ? VK_SUCCESS : VK_ERROR_FORMAT_NOT_SUPPORTED;
+}
+
 } // namespace
 
 void RegisterNativeRasterPlugin()
@@ -259,10 +293,11 @@ VkResult UploadNativeRasters(VkPhysicalDevice physical, VkDevice device, VkComma
 {
     staging.clear();
     retired.clear();
+    retiredCameras.clear();
     samplerDevice = device;
     for (auto &entry : rasters) {
         auto &data = entry.second;
-        if (!data.dirty || data.locked >= 0 || !data.mips[0].written)
+        if (!data.dirty || data.locked >= 0 || data.mips.empty() || !data.mips[0].written)
             continue;
 
         TextureSource source;
@@ -295,11 +330,24 @@ bool ResolveNativeRaster(rw::Texture *texture, VkDescriptorImageInfo &descriptor
 bool ResolveNativeRaster(rw::Raster *raster, uint32_t filterAddressing,
                          VkDescriptorImageInfo &descriptor, bool &hasAlpha)
 {
+    if (raster && raster->parent != raster)
+        raster = raster->parent;
     const auto found = rasters.find(raster);
-    if (found == rasters.end() || !found->second.gpu)
+    if (found == rasters.end())
         return false;
     auto &data = found->second;
-    const auto key = std::make_pair(filterAddressing & 0xffff, data.gpu->LevelCount());
+    uint32_t levels = 1;
+    if (data.gpu) {
+        descriptor = data.gpu->Descriptor();
+        hasAlpha = data.gpuAlpha;
+        levels = data.gpu->LevelCount();
+    } else if (data.camera && data.camera->Layout() == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
+        descriptor = {VK_NULL_HANDLE, data.camera->View(), data.camera->Layout()};
+        hasAlpha = false;
+    } else {
+        return false;
+    }
+    const auto key = std::make_pair(filterAddressing & 0xffff, levels);
     auto sample = samplers.find(key);
     if (sample == samplers.end()) {
         VkSampler sampler;
@@ -307,10 +355,50 @@ bool ResolveNativeRaster(rw::Raster *raster, uint32_t filterAddressing,
             return false;
         sample = samplers.emplace(key, sampler).first;
     }
-    descriptor = data.gpu->Descriptor();
     descriptor.sampler = sample->second;
-    hasAlpha = data.gpuAlpha;
     return true;
+}
+
+VkResult PrepareNativeCameraRaster(rw::Raster *raster, VkPhysicalDevice physical, VkDevice device,
+                                   VkCommandBuffer commands, VkFormat format, VkImageView &view)
+{
+    CameraRaster *camera = nullptr;
+    const VkResult result = FindCameraRaster(raster, physical, device, format, camera);
+    if (result != VK_SUCCESS)
+        return result;
+    if (!camera->PrepareAttachment(commands))
+        return VK_ERROR_INITIALIZATION_FAILED;
+    view = camera->View();
+    return VK_SUCCESS;
+}
+
+bool FinishNativeCameraRaster(rw::Raster *raster, VkCommandBuffer commands)
+{
+    if (raster && raster->parent != raster)
+        raster = raster->parent;
+    const auto entry = rasters.find(raster);
+    return entry != rasters.end() && entry->second.camera &&
+           entry->second.camera->PrepareSampling(commands);
+}
+
+VkResult CopyNativeCameraRaster(rw::Raster *destination, VkPhysicalDevice physical, VkDevice device,
+                                VkCommandBuffer commands, VkImage source, VkFormat sourceFormat,
+                                VkImageLayout sourceLayout, VkRect2D sourceRect,
+                                VkOffset2D destinationOffset)
+{
+    if (!destination || destination->type != Raster::CAMERATEXTURE || destinationOffset.y < 0)
+        return VK_ERROR_INITIALIZATION_FAILED;
+    if (destination->parent != destination)
+        return VK_ERROR_FEATURE_NOT_PRESENT;
+    const int64_t offsetY = int64_t(destination->height) - sourceRect.extent.height - destinationOffset.y;
+    if (offsetY < 0)
+        return VK_ERROR_INITIALIZATION_FAILED;
+    destinationOffset.y = int32_t(offsetY);
+    CameraRaster *camera = nullptr;
+    const VkResult result = FindCameraRaster(destination, physical, device, sourceFormat, camera);
+    if (result != VK_SUCCESS)
+        return result;
+    return camera->CopyColor(commands, source, sourceFormat, sourceLayout, sourceRect, destinationOffset, true);
 }
 
 void ReleaseNativeRasters()
@@ -320,10 +408,12 @@ void ReleaseNativeRasters()
         installed = false;
     }
     retired.clear();
+    retiredCameras.clear();
     staging.clear();
     for (auto &entry : rasters) {
         entry.second.gpu.reset();
-        entry.second.dirty = true;
+        entry.second.camera.reset();
+        entry.second.dirty = !entry.second.mips.empty();
     }
     for (const auto &sample : samplers)
         vkDestroySampler(samplerDevice, sample.second, nullptr);
