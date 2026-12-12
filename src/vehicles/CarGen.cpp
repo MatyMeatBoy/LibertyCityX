@@ -14,6 +14,7 @@
 #include "Vehicle.h"
 #include "World.h"
 #include "SaveBuf.h"
+#include "skeleton.h"
 
 uint8 CTheCarGenerators::ProcessCounter;
 uint32 CTheCarGenerators::NumOfCarGenerators;
@@ -208,6 +209,11 @@ void CTheCarGenerators::Process()
 {
 	if (FindPlayerTrain() || CCutsceneMgr::IsCutsceneProcessing())
 		return;
+#ifdef FIX_BUGS
+	// Keep the rotating scan and the startup proximity grace period in step with traffic.
+	if (RsGlobal.maxFPS >= 60 && CTimer::GetLogicalFramesPassed() == 0)
+		return;
+#endif
 	if (++CTheCarGenerators::ProcessCounter == 4)
 		CTheCarGenerators::ProcessCounter = 0;
 	for (uint32 i = ProcessCounter; i < NumOfCarGenerators; i += 4)
