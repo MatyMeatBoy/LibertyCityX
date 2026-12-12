@@ -46,10 +46,16 @@ for dir in anim audio data libs models movies neo skins TEXT txd; do
         cp -as "$game/$dir" "$profile/game/"
     fi
 done
-for generated in audio/sound.cache data/caps.dat models/txd.img; do
+for generated in audio/sound.cache data/caps.dat models/txd.img models/txd.dir; do
     parent=$profile/game/${generated%/*}
     if [ -d "$parent" ]; then
-        find "$parent" -maxdepth 1 -type l -iname "${generated##*/}" -delete
+        link=$(find "$parent" -maxdepth 1 -type l -iname "${generated##*/}" -print -quit)
+        if [ -n "$link" ]; then
+            # RenderWare may replace the supplied texture image and index as a pair.
+            copy=$(mktemp "$parent/.re3-copy.XXXXXX")
+            cp -L -- "$link" "$copy"
+            mv -f -- "$copy" "$link"
+        fi
     fi
 done
 mkdir "$profile/game/userfiles" "$profile/game/mp3"
@@ -72,7 +78,12 @@ else
     exe=re3
     libdir=$game/libs
 fi
-sha256sum "$game/$exe" "$game/re3.ini" > "$result/inputs.sha256"
+engine=$game/$exe
+if [ -n "${RE3_DIAGNOSTIC_BINARY:-}" ]; then
+    engine=$(realpath -e "$RE3_DIAGNOSTIC_BINARY")
+    [ -f "$engine" ] && [ -x "$engine" ]
+fi
+sha256sum "$engine" "$game/re3.ini" > "$result/inputs.sha256"
 printf 'binary=%s\n' "$exe" > "$result/backend.txt"
 
 preload="$probes/swap_trace.so:$probes/gl_trace.so"
@@ -108,7 +119,7 @@ env HOME="$profile/home" XDG_DATA_HOME="$profile/home" XDG_CONFIG_HOME="$profile
     LD_LIBRARY_PATH="$libdir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" LD_PRELOAD="$preload" \
     RE3_SWAP_TRACE="$result/swap.csv" RE3_GL_TRACE="$result/gl.csv" RE3_PORTLAND_DRIVE=1 \
     RE3_CAPTURE_PATH="$capture_path" \
-    timeout -k 3s 65s "$game/$exe" > "$result/game.log" 2>&1
+    timeout -k 3s 65s "$engine" > "$result/game.log" 2>&1
 
 # A normal close flushes both probes.
 grep '^# samples=' "$result/swap.csv"

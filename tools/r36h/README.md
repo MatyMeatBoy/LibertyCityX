@@ -139,6 +139,8 @@ Con rasterizado desactivado en el diagnóstico de llvmpipe a 320 × 240, el umbr
 
 `run-reference.sh` toma un árbol de juego con el overlay de PortMaster aplicado, un directorio de sondas ARM64 y un directorio nuevo de resultados. Ejecuta el ELF suministrado y copia su INI a un perfil temporal. Los datos grandes se leen mediante enlaces del sistema de archivos temporal de Linux. Se crean carpetas de partidas, MP3 y cachés propias del perfil.
 
+El perfil copia las cachés que el juego puede reescribir, incluido el par `models/txd.img` y `models/txd.dir` cuando viene con los datos. En la consola, apuntar `TMPDIR` a un directorio Linux con espacio para ese par. `RE3_DIAGNOSTIC_BINARY` permite probar un ELF comprobado bajo el mismo perfil y conservar el hash del ejecutable activo en la traza.
+
 ```sh
 RE3_REFERENCE_ROUTE=drive sh tools/r36h/run-reference.sh \
   /roms/ports-datos/gta3-referencia /ruta/sondas /tmp/gta3-base-01
@@ -154,3 +156,9 @@ Después de comprobar la escena, `--drive-log` deriva la ventana entre el primer
 python3 tools/r36h/summarize_swap.py /ruta/privada/swap.csv \
   --drive-log /ruta/privada/game.log --refresh-hz 59.936
 ```
+
+## Primer arranque del paquete en R36H
+
+El kernel aarch64 `5.10.252-arkos4clone` respondió por USBdiag. La copia aislada en `/roms/ports-datos/gta3-referencia` pasó 393 comprobaciones SHA-256 y se actualizó su espejo local. El port seleccionó `re3` (SDL2). DRM registró 640 × 480, reloj de píxel de 29 MHz y totales de 732 × 512, equivalentes a 77,38 Hz.
+
+El ELF original y el INI coincidían con los del paquete. El ensayo de apertura agotó 65 s en bucle al solicitar `splash1.txd`, ausente de los insumos. El corte ocurrió antes del punto de control. El arranque identifica el backend elegido y el modo del panel, pero queda pendiente una referencia jugable. La adaptación de `07ee9dda` conserva el último splash disponible cuando falta una textura y permite probar la partida con los datos existentes.
