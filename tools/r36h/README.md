@@ -62,7 +62,7 @@ Con los tres ajustes, la prueba automatizada por SDL alcanzó `GS_PLAYING_GAME`,
 
 `RE3_FRAME_TRACE` escribe una traza de `Idle` al cerrar normalmente. Registra procesamiento de juego, audio, preparación y dibujo, retorno de presentación, reloj del juego, controles, misión, pose del jugador y posición de la cámara. Los tiempos absolutos de `CLOCK_MONOTONIC` se pueden alinear con la sonda externa de swap. `RE3_TEST_CAP=60` cambia el tope sólo en una ejecución con esta traza habilitada y limitador activo. Usar el mismo perfil inicial, opciones y entrada en ambas pasadas.
 
-La traza v2 también registra el tiempo de `CStreaming::Update`, las esperas del hilo principal en `CdStreamSync` y los modelos que siguen pendientes al acabar la actualización. Parte de las esperas puede estar incluida en el tiempo de actualización. El analizador sigue leyendo trazas v1.
+La traza v2 también registra el tiempo de `CStreaming::Update`, las esperas del hilo principal en `CdStreamSync` y los modelos que siguen pendientes al acabar la actualización. Parte de las esperas puede estar incluida en el tiempo de actualización. La preparación de la lista de render y `RenderScene` tienen tiempos separados del render total, que incluye otras fases. El analizador sigue leyendo trazas anteriores.
 
 ```sh
 cc -shared -fPIC -O2 -Wall -Wextra -Werror tools/r36h/portland_start.c \

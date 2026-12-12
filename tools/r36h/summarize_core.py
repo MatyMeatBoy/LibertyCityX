@@ -107,6 +107,11 @@ def summarize(rows, cap, start, duration, require_control):
             "cd_wait_count": sum(int(row["cd_wait_count"]) for row in window),
             "max_pending_after_update": max(int(row["stream_pending"]) for row in window),
         }
+    if "render_list_ns" in first and "scene_draw_ns" in first:
+        report["render_breakdown_ms"] = {
+            "list_and_pre_render": percentiles_ms(window, "render_list_ns"),
+            "draw_scene": percentiles_ms(window, "scene_draw_ns"),
+        }
     return report
 
 

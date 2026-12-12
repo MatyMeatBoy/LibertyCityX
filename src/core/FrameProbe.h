@@ -5,7 +5,7 @@
 class FrameProbe
 {
 public:
-	enum class Phase { Streaming, CdWait };
+	enum class Phase { Streaming, CdWait, RenderList, SceneDraw };
 	class Section
 	{
 	public:
@@ -42,5 +42,7 @@ private:
 	uint64 cdWaitNs = 0;
 	uint32 cdWaitCount = 0;
 	int32 streamPending = 0;
+	uint64 renderListNs = 0;
+	uint64 sceneDrawNs = 0;
 };
 #endif

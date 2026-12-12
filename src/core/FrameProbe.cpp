@@ -33,6 +33,7 @@ struct Sample {
 	uint64 streaming, cdWait;
 	uint32 cdWaitCount;
 	int32 streamPending;
+	uint64 renderList, sceneDraw;
 	uint32 gameMs, frame, logical, missionStepMs;
 	float stepMs;
 	bool paused, menu, cutscene, controls, mission, hasPlayer;
@@ -76,11 +77,13 @@ struct Trace {
 				"frame,logical,step_ms,mission_step_ms,paused,menu,cutscene,controls,mission,player,vehicle,"
 				"x,y,z,forward_x,forward_y,forward_z,camera_x,camera_y,camera_z,"
 				"vehicle_vx,vehicle_vy,vehicle_vz,vehicle_health,vehicle_contact_ms,contacts,impulse,"
-				"accelerate,brake,steering,stream_ns,cd_wait_ns,cd_wait_count,stream_pending\n");
+				"accelerate,brake,steering,stream_ns,cd_wait_ns,cd_wait_count,stream_pending,"
+				"render_list_ns,scene_draw_ns\n");
 		for (const Sample &s : samples) {
 			fprintf(file, "%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64
 					",%u,%u,%u,%.4f,%u,%d,%d,%d,%d,%d,%d,%d,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f"
-					",%.6f,%.6f,%.6f,%.4f,%u,%d,%.6f,%d,%d,%d,%" PRIu64 ",%" PRIu64 ",%u,%d\n",
+					",%.6f,%.6f,%.6f,%.4f,%u,%d,%.6f,%d,%d,%d,%" PRIu64 ",%" PRIu64 ",%u,%d"
+					",%" PRIu64 ",%" PRIu64 "\n",
 					uint64_t(s.begin), uint64_t(s.game), uint64_t(s.audio), uint64_t(s.render),
 					uint64_t(s.present), uint64_t(s.end), s.gameMs, s.frame, s.logical, s.stepMs, s.missionStepMs,
 					s.paused, s.menu, s.cutscene, s.controls, s.mission, s.hasPlayer, s.vehicle,
@@ -88,7 +91,8 @@ struct Trace {
 					s.camera.x, s.camera.y, s.camera.z,
 					s.velocity.x, s.velocity.y, s.velocity.z, s.vehicleHealth, s.lastVehicleContactMs,
 					s.contacts, s.impulse, s.accelerate, s.brake, s.steering,
-					uint64_t(s.streaming), uint64_t(s.cdWait), s.cdWaitCount, s.streamPending);
+					uint64_t(s.streaming), uint64_t(s.cdWait), s.cdWaitCount, s.streamPending,
+					uint64_t(s.renderList), uint64_t(s.sceneDraw));
 		}
 		fprintf(file, "# samples=%zu rejected=%zu cap=%d\n", samples.size(), rejected, RsGlobal.maxFPS);
 		if (ferror(file))
@@ -118,12 +122,21 @@ FrameProbe::Section::~Section()
 	if (!probe)
 		return;
 	const uint64 elapsed = Now() - start;
-	if (phase == Phase::Streaming) {
+	switch (phase) {
+	case Phase::Streaming:
 		probe->streamingNs += elapsed;
 		probe->streamPending = CStreaming::ms_numModelsRequested;
-	} else {
+		break;
+	case Phase::CdWait:
 		probe->cdWaitNs += elapsed;
 		++probe->cdWaitCount;
+		break;
+	case Phase::RenderList:
+		probe->renderListNs += elapsed;
+		break;
+	case Phase::SceneDraw:
+		probe->sceneDrawNs += elapsed;
+		break;
 	}
 }
 
@@ -188,6 +201,8 @@ FrameProbe::~FrameProbe()
 	s.cdWait = cdWaitNs;
 	s.cdWaitCount = cdWaitCount;
 	s.streamPending = streamPending;
+	s.renderList = renderListNs;
+	s.sceneDraw = sceneDrawNs;
 	s.gameMs = CTimer::GetTimeInMilliseconds();
 	s.frame = CTimer::GetFrameCounter();
 #ifdef FIX_BUGS

@@ -1674,19 +1674,24 @@ Idle(void *arg)
 #endif
 
 		PUSH_MEMID(MEMID_RENDERLIST);
-		tbStartTimer(0, "CnstrRenderList");
-#ifdef NEW_RENDERER
-		if(gbNewRenderer){
-			CWorld::AdvanceCurrentScanCode();	// don't think this is even necessary
-			CRenderer::ClearForFrame();
-		}
+		{
+#ifdef __linux__
+			FrameProbe::Section phase(FrameProbe::Phase::RenderList);
 #endif
-		CRenderer::ConstructRenderList();
-		tbEndTimer("CnstrRenderList");
+			tbStartTimer(0, "CnstrRenderList");
+#ifdef NEW_RENDERER
+			if(gbNewRenderer){
+				CWorld::AdvanceCurrentScanCode();	// don't think this is even necessary
+				CRenderer::ClearForFrame();
+			}
+#endif
+			CRenderer::ConstructRenderList();
+			tbEndTimer("CnstrRenderList");
 
-		tbStartTimer(0, "PreRender");
-		CRenderer::PreRender();
-		tbEndTimer("PreRender");
+			tbStartTimer(0, "PreRender");
+			CRenderer::PreRender();
+			tbEndTimer("PreRender");
+		}
 		POP_MEMID();
 
 #ifdef FIX_BUGS
@@ -1714,7 +1719,12 @@ Idle(void *arg)
 #endif
 
 		tbStartTimer(0, "RenderScene");
-		RenderScene();
+		{
+#ifdef __linux__
+			FrameProbe::Section phase(FrameProbe::Phase::SceneDraw);
+#endif
+			RenderScene();
+		}
 		tbEndTimer("RenderScene");
 
 #ifdef EXTENDED_PIPELINES
