@@ -154,7 +154,11 @@ env HOME="$profile/home" XDG_DATA_HOME="$profile/home" XDG_CONFIG_HOME="$profile
 
 # A normal close flushes the enabled probes.
 if [ "$vulkan" = 1 ]; then
-    grep -E '^Vulkan .+, [0-9]+x[0-9]+ at .+ Hz, plane [0-9]+$' "$result/game.log"
+    if [ "${RE3_VK_SDL_SURFACE:-0}" = 1 ]; then
+        grep -E '^Vulkan .+, [0-9]+x[0-9]+ on SDL window surface$' "$result/game.log"
+    else
+        grep -E '^Vulkan .+, [0-9]+x[0-9]+ at .+ Hz, plane [0-9]+$' "$result/game.log"
+    fi
     grep '^# samples=' "$result/core.csv"
 else
     grep '^# samples=' "$result/swap.csv"

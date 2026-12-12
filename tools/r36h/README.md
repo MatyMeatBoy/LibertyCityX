@@ -169,6 +169,8 @@ El perfil copia las cachés que el juego puede reescribir, incluido el par `mode
 
 Para probar una compilación con arranque jugable en Vulkan, ejecutar el perfil con `RE3_REFERENCE_VULKAN=1`, `RE3_DIAGNOSTIC_BINARY` apuntando al ELF y `RE3_VK_SHADER_DIR` a sus shaders compilados. `RE3_REFERENCE_ROUTE=drive` conserva el guion de conducción mediante eventos SDL. El perfil comprueba la línea de Vulkan directo en `game.log` y guarda la traza de motor `core.csv`.
 
+En PC, `RE3_VK_SDL_SURFACE=1` permite ejecutar el mismo perfil bajo X11. El informe exige la línea de Vulkan sobre la superficie SDL. Esta modalidad sirve para verificar el arranque, los recursos y el recorrido antes de medir el panel físico.
+
 ```sh
 RE3_REFERENCE_ROUTE=drive sh tools/r36h/run-reference.sh \
   /roms/ports-datos/gta3-referencia /ruta/sondas /tmp/gta3-base-01
