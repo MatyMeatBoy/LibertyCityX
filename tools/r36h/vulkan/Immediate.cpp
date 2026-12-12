@@ -385,10 +385,10 @@ bool Immediate::BeginFrame()
 {
     usedVertices = 0;
     usedIndices = 0;
-    if (liveMaterials.empty())
-        return true;
-    liveMaterials.clear();
-    return Check(vkResetDescriptorPool(panel.Device(), livePool, 0), "reset live Im2D descriptors");
+    // The frame fence has retired previous descriptor use. The active prefix
+    // tracks only descriptors already rewritten for this frame.
+    liveMaterialCount = 0;
+    return true;
 }
 
 void Immediate::SetCamera(const float *projectionAndView)
@@ -511,20 +511,27 @@ bool Immediate::DrawLive(const void *vertices, uint32_t vertexCount, const uint1
     const auto equal = [](const auto &a, const auto &b) {
         return a.imageView == b.imageView && a.sampler == b.sampler && a.imageLayout == b.imageLayout;
     };
-    const auto existing = std::find_if(liveMaterials.begin(), liveMaterials.end(), [&](const LiveMaterial &entry) {
+    const auto activeEnd = liveMaterials.begin() + liveMaterialCount;
+    const auto existing = std::find_if(liveMaterials.begin(), activeEnd, [&](const LiveMaterial &entry) {
         return equal(entry.first, first) && (!second || equal(entry.second, *second));
     });
-    if (existing != liveMaterials.end())
+    if (existing != activeEnd)
         return DrawWithSet(range, existing->set);
-    VkDescriptorSetAllocateInfo info{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
-    info.descriptorPool = livePool;
-    info.descriptorSetCount = 1;
-    info.pSetLayouts = &descriptorLayout;
-    VkDescriptorSet set;
-    if (!Check(vkAllocateDescriptorSets(panel.Device(), &info, &set), "allocate live Im2D descriptor"))
-        return false;
+    if (liveMaterialCount == liveMaterials.size()) {
+        VkDescriptorSetAllocateInfo info{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+        info.descriptorPool = livePool;
+        info.descriptorSetCount = 1;
+        info.pSetLayouts = &descriptorLayout;
+        VkDescriptorSet set;
+        if (!Check(vkAllocateDescriptorSets(panel.Device(), &info, &set), "allocate live Im2D descriptor"))
+            return false;
+        liveMaterials.push_back({{}, {}, set});
+    }
+    auto &material = liveMaterials[liveMaterialCount++];
+    const auto set = material.set;
     WriteDescriptor(set, first, second);
-    liveMaterials.push_back({first, second ? *second : VkDescriptorImageInfo{}, set});
+    material.first = first;
+    material.second = second ? *second : VkDescriptorImageInfo{};
     return DrawWithSet(range, set);
 }
 

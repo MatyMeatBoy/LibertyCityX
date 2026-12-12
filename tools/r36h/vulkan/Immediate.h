@@ -84,6 +84,7 @@ private:
         VkDescriptorSet set;
     };
     std::vector<LiveMaterial> liveMaterials;
+    size_t liveMaterialCount = 0;
     VkDescriptorPool livePool = VK_NULL_HANDLE;
     bool dualTextures = false;
     VkPipelineLayout layout = VK_NULL_HANDLE;
