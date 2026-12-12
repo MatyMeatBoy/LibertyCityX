@@ -157,9 +157,23 @@ CRenderer::PreRender(void)
 }
 
 #if defined(RE3_VULKAN_ROAD_CAPTURE) && defined(LIBRW)
+static const char *roadCaptureDirectory = std::getenv("RE3_VK_ROAD_PASS");
+static unsigned roadCaptureCount;
+static bool roadCaptureActive;
+
 static void CaptureRoadMesh(CEntity *entity)
 {
-	static const char *path = std::getenv("RE3_VK_ROAD_CAPTURE");
+	static const char *singlePath = std::getenv("RE3_VK_ROAD_CAPTURE");
+	const bool capturePass = roadCaptureDirectory && roadCaptureActive && roadCaptureCount < 32;
+	const char *path = singlePath;
+	char filename[1024];
+	if (capturePass) {
+		const int length = std::snprintf(filename, sizeof(filename), "%s/road-%03u.obj",
+		                                 roadCaptureDirectory, roadCaptureCount);
+		if (length < 0 || size_t(length) >= sizeof(filename))
+			return;
+		path = filename;
+	}
 	if (!path || !rw::engine->currentCamera || !entity->m_rwObject ||
 	    RwObjectGetType(entity->m_rwObject) != rpATOMIC)
 		return;
@@ -172,7 +186,10 @@ static void CaptureRoadMesh(CEntity *entity)
 	auto *file = std::fopen(path, "wb");
 	if (!file) {
 		std::perror(path);
-		path = nullptr;
+		if (capturePass)
+			roadCaptureDirectory = nullptr;
+		else
+			singlePath = nullptr;
 		return;
 	}
 	std::fprintf(file, "# re3 road model %d\n", entity->GetModelIndex());
@@ -232,8 +249,11 @@ static void CaptureRoadMesh(CEntity *entity)
 	if (std::fclose(file) != 0 || writeFailed) {
 		std::perror(path);
 		std::remove(path);
+	} else if (capturePass) {
+		++roadCaptureCount;
 	}
-	path = nullptr;
+	if (!capturePass)
+		singlePath = nullptr;
 }
 #endif
 
@@ -381,6 +401,9 @@ CRenderer::RenderRoads(void)
 	DeActivateDirectional();
 	SetAmbientColours();
 
+#if defined(RE3_VULKAN_ROAD_CAPTURE) && defined(LIBRW)
+	roadCaptureActive = roadCaptureDirectory && roadCaptureCount == 0;
+#endif
 	for(i = 0; i < ms_nNoOfVisibleEntities; i++){
 		t = (CTreadable*)ms_aVisibleEntityPtrs[i];
 		if(IsRoad(t)){
@@ -401,6 +424,9 @@ CRenderer::RenderRoads(void)
 #endif
 		}
 	}
+#if defined(RE3_VULKAN_ROAD_CAPTURE) && defined(LIBRW)
+	roadCaptureActive = false;
+#endif
 	POP_RENDERGROUP();
 }
 

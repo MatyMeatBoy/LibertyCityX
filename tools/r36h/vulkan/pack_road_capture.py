@@ -88,13 +88,60 @@ def main():
     parser.add_argument("source", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--camera", action="store_true")
+    parser.add_argument("--road-pass", action="store_true",
+                        help="merge road-*.obj from one camera and transform vertices to world space")
     grouping = parser.add_mutually_exclusive_group()
     grouping.add_argument("--material", type=int)
     grouping.add_argument("--all-materials", action="store_true")
     args = parser.parse_args()
-    data, vertices, faces = pack(args.source, args.camera, args.material, args.all_materials)
+    if args.road_pass:
+        if args.material is not None:
+            parser.error("--material applies to a single road")
+        data, vertices, faces = pack_pass(args.source, args.all_materials)
+    else:
+        data, vertices, faces = pack(args.source, args.camera, args.material, args.all_materials)
     args.output.write_bytes(data)
     print(f"Prepared {vertices} vertices and {faces} triangles")
+
+
+def pack_pass(directory, all_materials):
+    paths = sorted(directory.glob("road-*.obj"))
+    if not paths:
+        raise ValueError("road pass has no captures")
+    output = bytearray(b"RE3IM3D\x01")
+    reference = None
+    vertices = indices = batches = 0
+    for path in paths:
+        data, _, _ = pack(path, camera=True, all_materials=all_materials)
+        camera = data[8:136]
+        if reference is None:
+            reference = camera
+            output.extend(camera)
+            matrix = tuple(float(i % 5 == 0) for i in range(16))
+            output.extend(struct.pack("<16f", *matrix))
+        elif camera != reference:
+            raise ValueError("captured roads have different cameras")
+        world = struct.unpack_from("<16f", data, 136)
+        offset = 200
+        while offset < len(data):
+            count, index_count = struct.unpack_from("<II", data, offset)
+            vertices += count
+            indices += index_count
+            batches += 1
+            output.extend(data[offset:offset + 8])
+            offset += 8
+            for _ in range(count):
+                position = struct.unpack_from("<4f", data, offset)
+                world_position = [sum(world[col * 4 + row] * position[col] for col in range(4))
+                                  for row in range(3)]
+                output.extend(struct.pack("<3f", *world_position))
+                output.extend(data[offset + 12:offset + 28])
+                offset += 28
+            output.extend(data[offset:offset + 2 * index_count])
+            offset += 2 * index_count
+    if vertices > 16384 or indices > 32768 or (all_materials and batches > 64):
+        raise ValueError("road pass exceeds the current Vulkan probe buffers")
+    return output, vertices, indices // 3
 
 
 if __name__ == "__main__":

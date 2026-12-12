@@ -92,12 +92,32 @@ bool CheckDisplay(const char *vertexSpv, const char *fragmentSpv, const std::vec
     };
     std::vector<TextureFile> textures;
     std::vector<re3::vulkan::ImmediateTexture> sources;
+    std::vector<size_t> materialSlots(batches.size(), 0);
     const char *directory = std::getenv("RE3_VK_MATERIAL_TEXTURES");
     const char *single = std::getenv("RE3_VK_TEXTURE_RGBA");
+    const char *map = std::getenv("RE3_VK_MATERIAL_MAP");
     if (directory && (batches.empty() || batches.size() > 64 || checkDepth || single))
         return false;
+    size_t sourceCount = directory ? batches.size() : 1;
+    if (map) {
+        if (!directory)
+            return false;
+        std::ifstream mapping(map);
+        for (auto &slot : materialSlots)
+            if (!(mapping >> slot) || slot >= 64) {
+                std::fputs("Invalid material slot mapping\n", stderr);
+                return false;
+            }
+        mapping >> std::ws;
+        if (!mapping.eof())
+            return false;
+        sourceCount = *std::max_element(materialSlots.begin(), materialSlots.end()) + 1;
+    } else if (directory) {
+        for (size_t i = 0; i < materialSlots.size(); ++i)
+            materialSlots[i] = i;
+    }
     if (directory || single) {
-        textures.resize(directory ? batches.size() : 1);
+        textures.resize(sourceCount);
         for (size_t i = 0; i < textures.size(); ++i) {
             const std::string path = directory ? std::string(directory) + "/" + std::to_string(i) + ".rgba" : single;
             if (!LoadTexture(path, textures[i])) {
@@ -175,7 +195,7 @@ bool CheckDisplay(const char *vertexSpv, const char *fragmentSpv, const std::vec
         bool drew = true;
         if (!geometry.empty()) {
             for (size_t i = 0; i < geometry.size(); ++i)
-                drew = drew && immediate.Draw(geometry[i], directory ? i : 0);
+                drew = drew && immediate.Draw(geometry[i], directory ? materialSlots[i] : 0);
         } else if (vertexSpv) {
             immediate.BeginFrame();
             const re3::vulkan::ImmediateVertex vertices[] = {
@@ -216,6 +236,8 @@ bool CheckDisplay(const char *vertexSpv, const char *fragmentSpv, const std::vec
     if (!batches.empty())
         std::printf("Captured librw %s batches per frame: %zu\n",
                     replaySpatial ? "Im3D" : "Im2D", batches.size());
+    if (directory)
+        std::printf("Original material textures: %zu\n", textures.size());
     if (checkDepth)
         std::puts("Depth check drew the opaque blue copies after the captured geometry");
     if (checkTexture)
