@@ -19,7 +19,8 @@ public:
     Immediate(const Immediate &) = delete;
     Immediate &operator=(const Immediate &) = delete;
 
-    bool Open(const char *vertexSpv, const char *fragmentSpv, bool depthTest = false);
+    bool Open(const char *vertexSpv, const char *fragmentSpv, bool depthTest = false,
+              const uint8_t *rgba = nullptr, VkExtent2D textureExtent = {1, 1});
     void BeginFrame();
     bool Draw(const ImmediateVertex *vertices, uint32_t vertexCount, const uint16_t *indices, uint32_t indexCount);
     bool SampleColor();
@@ -27,7 +28,7 @@ public:
 
 private:
     bool CreateBuffers();
-    bool CreateWhiteTexture();
+    bool CreateTexture(const uint8_t *rgba, VkExtent2D extent);
     bool CreateDescriptors();
     bool CreatePipeline(const char *vertexSpv, const char *fragmentSpv, bool depthTest);
 
@@ -35,9 +36,9 @@ private:
     VkBuffer buffer = VK_NULL_HANDLE;
     VkDeviceMemory memory = VK_NULL_HANDLE;
     void *mapped = nullptr;
-    VkImage whiteImage = VK_NULL_HANDLE;
-    VkDeviceMemory whiteMemory = VK_NULL_HANDLE;
-    VkImageView whiteView = VK_NULL_HANDLE;
+    VkImage textureImage = VK_NULL_HANDLE;
+    VkDeviceMemory textureMemory = VK_NULL_HANDLE;
+    VkImageView textureView = VK_NULL_HANDLE;
     VkSampler sampler = VK_NULL_HANDLE;
     VkDescriptorSetLayout descriptorLayout = VK_NULL_HANDLE;
     VkDescriptorPool descriptorPool = VK_NULL_HANDLE;

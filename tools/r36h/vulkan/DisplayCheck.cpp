@@ -50,7 +50,13 @@ bool CheckDisplay(const char *vertexSpv, const char *fragmentSpv, const std::vec
         return false;
     re3::vulkan::Immediate immediate(panel);
     const bool checkDepth = !batches.empty() && std::getenv("RE3_VK_CHECK_DEPTH");
-    if (vertexSpv && !immediate.Open(vertexSpv, fragmentSpv, checkDepth))
+    const bool checkTexture = !batches.empty() && std::getenv("RE3_VK_CHECK_TEXTURE");
+    constexpr uint8_t texels[] = {
+        255, 255, 255, 255, 0, 255, 0, 255,
+        0, 255, 0, 255, 0, 255, 0, 255,
+    };
+    if (vertexSpv && !immediate.Open(vertexSpv, fragmentSpv, checkDepth,
+                                    checkTexture ? texels : nullptr, {2, 2}))
         return false;
     auto farBatches = checkDepth ? batches : std::vector<Batch>{};
     for (auto &batch : farBatches)
@@ -132,6 +138,8 @@ bool CheckDisplay(const char *vertexSpv, const char *fragmentSpv, const std::vec
         std::printf("Captured librw Im2D batches per frame: %zu\n", batches.size());
     if (checkDepth)
         std::puts("Depth check drew the opaque blue copies after the captured geometry");
+    if (checkTexture)
+        std::puts("Texture check sampled the uploaded 2x2 RGBA image");
     if (sampledColor && !immediate.PrintColorSamples())
         return false;
     return true;
