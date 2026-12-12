@@ -1,0 +1,64 @@
+--- a/src/gl/gl3device.cpp
++++ b/src/gl/gl3device.cpp
+@@ -75,10 +75,8 @@
+ "#define VSOUT varying\n"
+ "#define FSIN varying\n"
+ "#define FRAGCOLOR(c) (gl_FragColor = c)\n";
+-const char *shaderDecl320 =
+-"#version 320 es\n"
+-"precision mediump float;\n"
+-"precision mediump usampler2D;\n"
++const char *shaderDecl330 =
++"#version 330 core\n"
+ "#define VSIN(index) layout(location = index) in\n"
+ "#define VSOUT out\n"
+ "#define FSIN in\n"
+@@ -1550,7 +1548,10 @@
+ 
+ 	mode = &glGlobals.modes[glGlobals.currentMode];
+ 
+-	SDL_GL_SetAttribute(SDL_GL_MULTISAMPLESAMPLES, glGlobals.numSamples);
++	// A single sample is the game's no-MSAA setting.
++	const int samples = glGlobals.numSamples > 1 ? glGlobals.numSamples : 0;
++	SDL_GL_SetAttribute(SDL_GL_MULTISAMPLEBUFFERS, samples > 0);
++	SDL_GL_SetAttribute(SDL_GL_MULTISAMPLESAMPLES, samples);
+ 
+ 	int i;
+ 	for(i = 0; profiles[i].gl; i++){
+@@ -1567,17 +1568,22 @@
+ 			if (win)
+ 				SDL_SetWindowDisplayMode(win, NULL);
+ 		}
+-		if(win){
+-			gl3Caps.gles = (profiles[i].gl == SDL_GL_CONTEXT_PROFILE_ES);
+-			gl3Caps.glversion = profiles[i].major*10 + profiles[i].minor;
+-			break;
++		if(win == nil)
++			continue;
++		ctx = SDL_GL_CreateContext(win);
++		if(ctx == nil){
++			SDL_DestroyWindow(win);
++			win = nil;
++			continue;
+ 		}
++		gl3Caps.gles = (profiles[i].gl == SDL_GL_CONTEXT_PROFILE_ES);
++		gl3Caps.glversion = profiles[i].major*10 + profiles[i].minor;
++		break;
+ 	}
+ 	if(win == nil){
+ 		RWERROR((ERR_GENERAL, SDL_GetError()));
+ 		return 0;
+ 	}
+-	ctx = SDL_GL_CreateContext(win);
+ 
+ 	if (!((gl3Caps.gles ? gladLoadGLES2Loader : gladLoadGLLoader) ((GLADloadproc) SDL_GL_GetProcAddress, gl3Caps.glversion)) ) {
+ 		RWERROR((ERR_GENERAL, "gladLoadGLLoader failed"));
+@@ -1802,7 +1808,7 @@
+ 			shaderDecl = shaderDecl100es;
+ 	}else{
+ 		if(gl3Caps.glversion >= 30)
+-			shaderDecl = shaderDecl320;
++			shaderDecl = shaderDecl330;
+ 		else
+ 			shaderDecl = shaderDecl120;
+ 	}

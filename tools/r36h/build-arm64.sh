@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ $# != 4 ]]; then
+    printf 'Uso: %s SYSROOT_FOCAL OVERLAY_DEPS BUILD_DIR sdl2|glfw\n' "$0" >&2
+    exit 2
+fi
+
+source_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
+sysroot=$(realpath -e -- "$1")
+overlay=$(realpath -e -- "$2")
+build_dir=$(realpath -m -- "$3")
+backend=$4
+
+target=aarch64-linux-gnu
+gcc_dir="$sysroot/usr/lib/gcc/$target/9"
+target_lib="$sysroot/usr/lib/$target"
+overlay_lib="$overlay/usr/lib/$target"
+runtime_paths="$overlay_lib:$target_lib:$target_lib/pulseaudio:$sysroot/lib/$target"
+linker_flags="-Wl,-rpath-link,$runtime_paths"
+
+case "$backend" in
+    sdl2)
+        graphics=(-DLIBRW_GL3_GFXLIB=SDL2 -DLIBRW_FORCE_GLES=ON -DRE3_SNES_PAD=ON)
+        ;;
+    glfw)
+        graphics=(-DLIBRW_GL3_GFXLIB=GLFW -DLIBRW_FORCE_GLES=OFF -DRE3_SNES_PAD=OFF
+                  "-Dglfw3_DIR=$overlay_lib/cmake/glfw3")
+        linker_flags+=" -Wl,--as-needed"
+        ;;
+    *)
+        printf 'Backend desconocido: %s\n' "$backend" >&2
+        exit 2
+        ;;
+esac
+
+for required in "$gcc_dir/crtbeginS.o" "$overlay_lib/libopenal.so" "$overlay_lib/libmpg123.so"; do
+    if [[ ! -r "$required" ]]; then
+        printf 'Falta la dependencia ARM64: %s\n' "$required" >&2
+        exit 1
+    fi
+done
+
+export PKG_CONFIG_SYSROOT_DIR="$sysroot"
+export PKG_CONFIG_LIBDIR="$target_lib/pkgconfig:$sysroot/usr/share/pkgconfig"
+unset PKG_CONFIG_PATH
+flags="--gcc-install-dir=$gcc_dir -mcpu=cortex-a35 -mno-outline-atomics"
+
+librw_stage="$build_dir/librw-source"
+mkdir -p -- "$librw_stage"
+cmake -E copy_directory "$source_dir/vendor/librw" "$librw_stage"
+sed -i 's/\r$//' "$librw_stage/src/gl/gl3device.cpp"
+patch --batch --forward --fuzz=0 -d "$librw_stage" -p1 < "$source_dir/tools/r36h/librw-gl-context.patch"
+
+cmake -S "$source_dir" -B "$build_dir" -G Ninja \
+    -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=aarch64 \
+    -DCMAKE_C_COMPILER=clang-20 -DCMAKE_CXX_COMPILER=clang++-20 \
+    -DCMAKE_C_COMPILER_TARGET="$target" -DCMAKE_CXX_COMPILER_TARGET="$target" \
+    -DCMAKE_SYSROOT="$sysroot" "-DCMAKE_FIND_ROOT_PATH=$overlay;$sysroot" \
+    -DCMAKE_FIND_ROOT_PATH_MODE_PROGRAM=NEVER -DCMAKE_FIND_ROOT_PATH_MODE_LIBRARY=ONLY \
+    -DCMAKE_FIND_ROOT_PATH_MODE_INCLUDE=ONLY -DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=ONLY \
+    "-DCMAKE_C_FLAGS=$flags" "-DCMAKE_CXX_FLAGS=$flags" \
+    "-DCMAKE_EXE_LINKER_FLAGS=$linker_flags" -DCMAKE_SKIP_RPATH=ON \
+    "-DOPENAL_INCLUDE_DIR=$overlay/usr/include/AL" "-DOPENAL_LIBRARY=$overlay_lib/libopenal.so" \
+    "-Dmpg123_INCLUDE_DIR=$overlay/usr/include" "-Dmpg123_LIBRARIES=$overlay_lib/libmpg123.so" \
+    "-DRE3_LIBRW_SOURCE_DIR=$librw_stage" \
+    -DLIBRW_PLATFORM=GL3 "${graphics[@]}" -DCMAKE_BUILD_TYPE=Release -DRE3_INSTALL=OFF
+cmake --build "$build_dir"
+sha256sum "$build_dir/src/re3"

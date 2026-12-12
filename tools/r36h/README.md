@@ -100,3 +100,25 @@ SDL2, OpenGL ES 3.2 por llvmpipe y tope diagnóstico de 60. Antes del primer swa
 | Base 2 | 55,37 | 19,71 / 24,76 / 83,44 ms | 1 |
 
 La candidata `91b48539` vive en la rama local `codex/r36h-droplet-copy`. Omite la copia cuando el efecto de gotas carece de geometría. Una prueba con una gota introducida en el build de diagnóstico registró una copia en los 77 cuadros con gota y cero en los 552 cuadros secos. La base hizo una copia en ambos periodos. En llvmpipe, buena parte del tiempo de la llamada de copia reapareció al hacer swap y la cadencia dio resultados mixtos. La rama principal de trabajo sigue usando la base. Cualquier promoción requiere comparar cadencia e imagen seca y mojada en Mali.
+
+## Build ARM64 para prueba local
+
+El script usa Clang 20, los encabezados y el runtime C++ de GCC 9 del sysroot de PortMaster, y dependencias de Ubuntu Focal extraídas en un directorio separado. El manifiesto `focal-deps.sha256` fija los archivos de OpenAL, mpg123 y GLFW mediante los índices ARM64 del archivo firmado. [Índice firmado de Ubuntu Focal](https://ports.ubuntu.com/ubuntu-ports/dists/focal/InRelease)
+
+```sh
+sysroot=/opt/pm-sysroot
+stage=$(mktemp -d)
+overlay="$stage/overlay"
+while read -r sha file; do
+  deb="$stage/${file##*/}"
+  curl --fail --location "https://ports.ubuntu.com/ubuntu-ports/$file" -o "$deb" || exit 1
+  printf '%s  %s\n' "$sha" "$deb" | sha256sum --check - || exit 1
+  dpkg-deb -x "$deb" "$overlay" || exit 1
+done < tools/r36h/focal-deps.sha256
+CMAKE_BUILD_PARALLEL_LEVEL=7 bash tools/r36h/build-arm64.sh "$sysroot" "$overlay" "$stage/sdl2" sdl2
+CMAKE_BUILD_PARALLEL_LEVEL=7 bash tools/r36h/build-arm64.sh "$sysroot" "$overlay" "$stage/glfw" glfw
+```
+
+Los dos builds producen `src/re3` en sus respectivos directorios de salida. La variante SDL2/GLES corresponde a la ruta `re3` del lanzador. La variante GLFW/OpenGL de escritorio corresponde a `re3_gl`. El script imprime el SHA-256 de salida y deja el sysroot base y el submódulo intactos. Aplica el ajuste de librw sobre una copia dentro del directorio de compilación. En la ruta de escritorio, la declaración de shaders coincide con el contexto de OpenGL 3.3. Con SDL2 se verifica la creación del contexto antes de elegir un perfil y se continúa la lista de perfiles si el primero falla.
+
+La opción de una muestra del juego significa MSAA desactivado. SDL2 solicita cero muestras y cero búferes de MSAA para ese caso. Así se corrigió el fallo al elegir una configuración EGL en la prueba de arranque. GLFW conserva la ruta de teclado X11 cuando su biblioteca la proporciona. Las variantes se prueban con el cargador ARM64 de Focal bajo QEMU y Xvfb. Esta comprobación cubre el arranque, 18 swaps y salida, con audio nulo. La carga, la cadencia, el mando y el audio del dispositivo deben medirse en la R36H.
