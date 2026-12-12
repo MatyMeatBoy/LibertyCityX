@@ -108,14 +108,16 @@ CreateDropMask(int32 size)
 void
 ScreenDroplets::InitDraw(void)
 {
-#ifdef RE3_NATIVE_VULKAN
-	if (re3::vulkan::NativeDeviceActive())
-		return;
-#endif
 	ms_maskTex = CreateDropMask(64);
 
 	ms_screenTex = RwTextureCreate(nil);
 	RwTextureSetFilterMode(ms_screenTex, rwFILTERLINEAR);
+	ms_initialised = 1;
+#ifdef RE3_NATIVE_VULKAN
+	if (re3::vulkan::NativeDeviceActive())
+		return;
+#endif
+
 
 	openim2d_uv2();
 #ifdef RW_D3D9
@@ -134,16 +136,11 @@ ScreenDroplets::InitDraw(void)
 	}
 #endif
 
-	ms_initialised = 1;
 }
 
 void
 ScreenDroplets::Shutdown(void)
 {
-#ifdef RE3_NATIVE_VULKAN
-	if (re3::vulkan::NativeDeviceActive())
-		return;
-#endif
 	if(ms_maskTex){
 		RwTextureDestroy(ms_maskTex);
 		ms_maskTex = nil;
@@ -166,6 +163,11 @@ ScreenDroplets::Shutdown(void)
 	}
 #endif
 
+	ms_initialised = 0;
+#ifdef RE3_NATIVE_VULKAN
+	if (re3::vulkan::NativeDeviceActive())
+		return;
+#endif
 	closeim2d_uv2();
 }
 
@@ -207,15 +209,16 @@ StartStoring(int numIndices, int numVertices, RwImVertexIndex **indexStart, Im2D
 void
 ScreenDroplets::Render(void)
 {
-#ifdef RE3_NATIVE_VULKAN
-	if (re3::vulkan::NativeDeviceActive())
-		return;
-#endif
 	ScreenDrop *drop;
 
 	// The droplets sample the scene only when there is geometry to draw.
-	if(ms_numDrops > 0)
-		CPostFX::GetBackBuffer(Scene.camera);
+	const bool captured = ms_numDrops > 0 && CPostFX::GetBackBuffer(Scene.camera);
+#ifdef RE3_NATIVE_VULKAN
+	if (re3::vulkan::NativeDeviceActive() && !captured)
+		return;
+#else
+	(void)captured;
+#endif
 
 	DefinedState();
 	RwRenderStateSet(rwRENDERSTATETEXTURERASTER, RwTextureGetRaster(ms_maskTex));
@@ -230,8 +233,13 @@ ScreenDroplets::Render(void)
 	rw::d3d::setTexture(1, ms_screenTex);
 #endif
 #ifdef RW_GL3
-	rw::gl3::im2dOverrideShader = screenDroplet;
-	rw::gl3::setTexture(1, ms_screenTex);
+#ifdef RE3_NATIVE_VULKAN
+	if (!re3::vulkan::NativeDeviceActive())
+#endif
+	{
+		rw::gl3::im2dOverrideShader = screenDroplet;
+		rw::gl3::setTexture(1, ms_screenTex);
+	}
 #endif
 
 	RenderBuffer::ClearRenderBuffer();
@@ -245,8 +253,13 @@ ScreenDroplets::Render(void)
 	rw::d3d::setTexture(1, nil);
 #endif
 #ifdef RW_GL3
-	rw::gl3::im2dOverrideShader = nil;
-	rw::gl3::setTexture(1, nil);
+#ifdef RE3_NATIVE_VULKAN
+	if (!re3::vulkan::NativeDeviceActive())
+#endif
+	{
+		rw::gl3::im2dOverrideShader = nil;
+		rw::gl3::setTexture(1, nil);
+	}
 #endif
 
 	RwRenderStateSet(rwRENDERSTATEFOGENABLE, FALSE);
@@ -790,6 +803,14 @@ closeim2d_uv2(void)
 void
 RenderIndexedPrimitive_UV2(RwPrimitiveType primType, Im2DVertexUV2 *vertices, RwInt32 numVertices, RwImVertexIndex *indices, RwInt32 numIndices)
 {
+#ifdef RE3_NATIVE_VULKAN
+	if (re3::vulkan::NativeDeviceActive()) {
+		static_assert(sizeof(Im2DVertexUV2) == 36);
+		re3::vulkan::DrawNativeScreenDroplets(vertices, numVertices, indices, numIndices,
+											  ScreenDroplets::ms_maskTex, ScreenDroplets::ms_screenTex);
+		return;
+	}
+#endif
 	using namespace rw;
 	using namespace gl3;
 

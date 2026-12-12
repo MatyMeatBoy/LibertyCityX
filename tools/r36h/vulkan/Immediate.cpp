@@ -13,9 +13,10 @@ namespace {
 
 constexpr uint32_t MaxVertices = 16384;
 constexpr uint32_t MaxIndices = 32768;
-constexpr VkDeviceSize IndexStart = MaxVertices * sizeof(ImmediateVertex);
+constexpr VkDeviceSize IndexStart = MaxVertices * sizeof(ImmediateVertexUV2);
 constexpr VkDeviceSize UniformStart = IndexStart + MaxIndices * sizeof(uint16_t);
 static_assert(sizeof(ImmediateVertex) == 28 && offsetof(ImmediateVertex, r) == 16);
+static_assert(sizeof(ImmediateVertexUV2) == 36 && offsetof(ImmediateVertexUV2, u) == 28);
 
 struct alignas(16) ImmediateUniforms {
     float alpha[4], fog[4], fogColor[4];
@@ -89,6 +90,12 @@ bool Immediate::Open(const char *vertexSpv, const char *fragmentSpv, bool depthT
 {
     return sources.size() <= 64 && CreateBuffers() && CreateTextures(sources) &&
            CreateDescriptors(spatial, matrices, liveTextures) && CreatePipeline(vertexSpv, fragmentSpv, depthTest, spatial);
+}
+
+bool Immediate::OpenUV2(const char *vertexSpv, const char *fragmentSpv)
+{
+    dualTextures = true;
+    return Open(vertexSpv, fragmentSpv, false, {}, false, nullptr, true);
 }
 
 bool Immediate::CreateBuffers()
@@ -178,15 +185,17 @@ bool Immediate::CreateDescriptors(bool spatial, const float *matrices, bool live
     const VkDescriptorSetLayoutBinding bindings[] = {
         {0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
         {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+        {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
     };
     VkDescriptorSetLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    layoutInfo.bindingCount = 2;
+    layoutInfo.bindingCount = dualTextures ? 3 : 2;
     layoutInfo.pBindings = bindings;
     if (!Check(vkCreateDescriptorSetLayout(device, &layoutInfo, nullptr, &descriptorLayout), "immediate descriptors"))
         return false;
     const auto count = uint32_t(textures.size());
     const VkDescriptorPoolSize sizes[] = {
-        {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, count}, {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, count},
+        {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, count},
+        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, count * (dualTextures ? 2 : 1)},
     };
     VkDescriptorPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     poolInfo.maxSets = count;
@@ -206,14 +215,16 @@ bool Immediate::CreateDescriptors(bool spatial, const float *matrices, bool live
     vkGetPhysicalDeviceProperties(panel.PhysicalDevice(), &gpu);
     if (UniformStart % gpu.limits.minUniformBufferOffsetAlignment != 0)
         return false;
-    for (size_t i = 0; i < textures.size(); ++i)
-        WriteDescriptor(materialSets[i], textures[i]->Descriptor());
+    for (size_t i = 0; i < textures.size(); ++i) {
+        const auto image = textures[i]->Descriptor();
+        WriteDescriptor(materialSets[i], image, dualTextures ? &image : nullptr);
+    }
 
     if (liveTextures) {
         constexpr uint32_t capacity = 1024;
         const VkDescriptorPoolSize liveSizes[] = {
             {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, capacity},
-            {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, capacity}
+            {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, capacity * (dualTextures ? 2u : 1u)}
         };
         poolInfo.maxSets = capacity;
         poolInfo.pPoolSizes = liveSizes;
@@ -240,16 +251,19 @@ bool Immediate::CreateDescriptors(bool spatial, const float *matrices, bool live
     return true;
 }
 
-void Immediate::WriteDescriptor(VkDescriptorSet set, const VkDescriptorImageInfo &image)
+void Immediate::WriteDescriptor(VkDescriptorSet set, const VkDescriptorImageInfo &first,
+                                const VkDescriptorImageInfo *second)
 {
     const VkDescriptorBufferInfo uniformInfo{buffer, UniformStart, sizeof(ImmediateUniforms)};
     const VkWriteDescriptorSet writes[] = {
         {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 0, 0, 1,
          VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, &uniformInfo, nullptr},
         {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 1, 0, 1,
-         VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &image, nullptr, nullptr},
+         VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &first, nullptr, nullptr},
+        {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 2, 0, 1,
+         VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, second, nullptr, nullptr},
     };
-    vkUpdateDescriptorSets(panel.Device(), 2, writes, 0, nullptr);
+    vkUpdateDescriptorSets(panel.Device(), second ? 3 : 2, writes, 0, nullptr);
 }
 
 bool Immediate::CreatePipeline(const char *vertexSpv, const char *fragmentSpv, bool depthTest, bool spatial)
@@ -270,17 +284,19 @@ bool Immediate::CreatePipeline(const char *vertexSpv, const char *fragmentSpv, b
             {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT,
              fragment, "main", nullptr},
         };
-        const VkVertexInputBindingDescription binding{0, sizeof(ImmediateVertex), VK_VERTEX_INPUT_RATE_VERTEX};
+        const uint32_t vertexSize = dualTextures ? sizeof(ImmediateVertexUV2) : sizeof(ImmediateVertex);
+        const VkVertexInputBindingDescription binding{0, vertexSize, VK_VERTEX_INPUT_RATE_VERTEX};
         const VkVertexInputAttributeDescription attributes[] = {
             {0, 0, spatial ? VK_FORMAT_R32G32B32_SFLOAT : VK_FORMAT_R32G32B32A32_SFLOAT,
              offsetof(ImmediateVertex, x)},
             {2, 0, VK_FORMAT_R8G8B8A8_UNORM, offsetof(ImmediateVertex, r)},
             {5, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(ImmediateVertex, u)},
+            {6, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(ImmediateVertexUV2, u)},
         };
         VkPipelineVertexInputStateCreateInfo input{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
         input.vertexBindingDescriptionCount = 1;
         input.pVertexBindingDescriptions = &binding;
-        input.vertexAttributeDescriptionCount = 3;
+        input.vertexAttributeDescriptionCount = dualTextures ? 4 : 3;
         input.pVertexAttributeDescriptions = attributes;
         VkPipelineInputAssemblyStateCreateInfo assembly{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
         assembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
@@ -409,15 +425,22 @@ bool Immediate::Draw(const ImmediateVertex *vertices, uint32_t vertexCount,
     return Upload(vertices, vertexCount, indices, indexCount, range) && Draw(range, material);
 }
 
-bool Immediate::Upload(const ImmediateVertex *vertices, uint32_t vertexCount,
-                       const uint16_t *indices, uint32_t indexCount, Range &range)
+bool Immediate::Upload(const ImmediateVertex *vertices, uint32_t vertexCount, const uint16_t *indices,
+                       uint32_t indexCount, Range &range)
+{
+    return !dualTextures && UploadVertices(vertices, vertexCount, indices, indexCount, range);
+}
+
+bool Immediate::UploadVertices(const void *vertices, uint32_t vertexCount, const uint16_t *indices,
+                               uint32_t indexCount, Range &range)
 {
     if (!vertexCount || !indexCount ||
         vertexCount > MaxVertices - usedVertices || indexCount > MaxIndices - usedIndices)
         return false;
-    range = {usedVertices * sizeof(*vertices), IndexStart + usedIndices * sizeof(*indices), indexCount};
+    const auto vertexSize = dualTextures ? sizeof(ImmediateVertexUV2) : sizeof(ImmediateVertex);
+    range = {usedVertices * vertexSize, IndexStart + usedIndices * sizeof(*indices), indexCount};
     auto *base = static_cast<unsigned char *>(mapped);
-    std::memcpy(base + range.vertexOffset, vertices, vertexCount * sizeof(*vertices));
+    std::memcpy(base + range.vertexOffset, vertices, vertexCount * vertexSize);
     std::memcpy(base + range.indexOffset, indices, indexCount * sizeof(*indices));
     usedVertices += vertexCount;
     usedIndices += indexCount;
@@ -432,14 +455,31 @@ bool Immediate::Draw(const Range &range, size_t material)
 bool Immediate::DrawTextured(const ImmediateVertex *vertices, uint32_t vertexCount, const uint16_t *indices,
                              uint32_t indexCount, const VkDescriptorImageInfo &image)
 {
-    if (!livePool || !image.imageView || !image.sampler)
+    return DrawLive(vertices, vertexCount, indices, indexCount, image, nullptr);
+}
+
+bool Immediate::DrawTexturedUV2(const void *vertices, uint32_t vertexCount, const uint16_t *indices,
+                                uint32_t indexCount, const VkDescriptorImageInfo &first,
+                                const VkDescriptorImageInfo &second)
+{
+    return DrawLive(vertices, vertexCount, indices, indexCount, first, &second);
+}
+
+bool Immediate::DrawLive(const void *vertices, uint32_t vertexCount, const uint16_t *indices,
+                         uint32_t indexCount, const VkDescriptorImageInfo &first,
+                         const VkDescriptorImageInfo *second)
+{
+    if (!livePool || !first.imageView || !first.sampler || dualTextures != (second != nullptr) ||
+        (second && (!second->imageView || !second->sampler)))
         return false;
     Range range{};
-    if (!Upload(vertices, vertexCount, indices, indexCount, range))
+    if (!UploadVertices(vertices, vertexCount, indices, indexCount, range))
         return false;
+    const auto equal = [](const auto &a, const auto &b) {
+        return a.imageView == b.imageView && a.sampler == b.sampler && a.imageLayout == b.imageLayout;
+    };
     const auto existing = std::find_if(liveMaterials.begin(), liveMaterials.end(), [&](const LiveMaterial &entry) {
-        return entry.image.imageView == image.imageView && entry.image.sampler == image.sampler &&
-               entry.image.imageLayout == image.imageLayout;
+        return equal(entry.first, first) && (!second || equal(entry.second, *second));
     });
     if (existing != liveMaterials.end())
         return DrawWithSet(range, existing->set);
@@ -450,8 +490,8 @@ bool Immediate::DrawTextured(const ImmediateVertex *vertices, uint32_t vertexCou
     VkDescriptorSet set;
     if (!Check(vkAllocateDescriptorSets(panel.Device(), &info, &set), "allocate live Im2D descriptor"))
         return false;
-    WriteDescriptor(set, image);
-    liveMaterials.push_back({image, set});
+    WriteDescriptor(set, first, second);
+    liveMaterials.push_back({first, second ? *second : VkDescriptorImageInfo{}, set});
     return DrawWithSet(range, set);
 }
 
@@ -463,7 +503,7 @@ bool Immediate::DrawWithSet(const Range &range, VkDescriptorSet set)
     }
     vkCmdDrawIndexed(drawCommands, range.indexCount, 1,
                      uint32_t((range.indexOffset - IndexStart) / sizeof(uint16_t)),
-                     int32_t(range.vertexOffset / sizeof(ImmediateVertex)), 0);
+                     int32_t(range.vertexOffset / (dualTextures ? sizeof(ImmediateVertexUV2) : sizeof(ImmediateVertex))), 0);
     return true;
 }
 

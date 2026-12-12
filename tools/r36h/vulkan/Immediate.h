@@ -12,6 +12,10 @@ struct ImmediateVertex {
     uint8_t r, g, b, a;
     float u, v;
 };
+struct ImmediateVertexUV2 {
+    ImmediateVertex base;
+    float u, v;
+};
 struct ImmediateTexture {
     const uint8_t *rgba;
     VkExtent2D extent;
@@ -34,6 +38,7 @@ public:
     bool Open(const char *vertexSpv, const char *fragmentSpv, bool depthTest = false,
               const std::vector<ImmediateTexture> &sources = {},
               bool spatial = false, const float *matrices = nullptr, bool liveTextures = false);
+    bool OpenUV2(const char *vertexSpv, const char *fragmentSpv);
     bool BeginFrame();
     void BeginDraws(VkCommandBuffer target);
     void SetCamera(const float *projectionAndView);
@@ -46,6 +51,8 @@ public:
               uint32_t indexCount, size_t material = 0);
     bool DrawTextured(const ImmediateVertex *vertices, uint32_t vertexCount, const uint16_t *indices,
                       uint32_t indexCount, const VkDescriptorImageInfo &image);
+    bool DrawTexturedUV2(const void *vertices, uint32_t vertexCount, const uint16_t *indices,
+                         uint32_t indexCount, const VkDescriptorImageInfo &first, const VkDescriptorImageInfo &second);
     bool SampleColor(VkOffset2D sample);
     bool PrintColorSamples(VkOffset2D sample) const;
 
@@ -53,7 +60,11 @@ private:
     bool CreateBuffers();
     bool CreateTextures(const std::vector<ImmediateTexture> &sources);
     bool CreateDescriptors(bool spatial, const float *matrices, bool liveTextures);
-    void WriteDescriptor(VkDescriptorSet set, const VkDescriptorImageInfo &image);
+    void WriteDescriptor(VkDescriptorSet set, const VkDescriptorImageInfo &first, const VkDescriptorImageInfo *second);
+    bool UploadVertices(const void *vertices, uint32_t vertexCount, const uint16_t *indices,
+                        uint32_t indexCount, Range &range);
+    bool DrawLive(const void *vertices, uint32_t vertexCount, const uint16_t *indices,
+                  uint32_t indexCount, const VkDescriptorImageInfo &first, const VkDescriptorImageInfo *second);
     bool DrawWithSet(const Range &range, VkDescriptorSet set);
     bool CreatePipeline(const char *vertexSpv, const char *fragmentSpv, bool depthTest, bool spatial);
 
@@ -66,11 +77,12 @@ private:
     VkDescriptorSetLayout descriptorLayout = VK_NULL_HANDLE;
     VkDescriptorPool descriptorPool = VK_NULL_HANDLE;
     struct LiveMaterial {
-        VkDescriptorImageInfo image;
+        VkDescriptorImageInfo first, second;
         VkDescriptorSet set;
     };
     std::vector<LiveMaterial> liveMaterials;
     VkDescriptorPool livePool = VK_NULL_HANDLE;
+    bool dualTextures = false;
     VkPipelineLayout layout = VK_NULL_HANDLE;
     VkPipeline pipeline = VK_NULL_HANDLE;
     uint32_t usedVertices = 0;

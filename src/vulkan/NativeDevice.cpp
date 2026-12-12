@@ -29,6 +29,7 @@ struct DeviceContext {
     SDL_Window *window = nullptr;
     std::unique_ptr<Panel> panel;
     std::unique_ptr<Immediate> immediate;
+    std::unique_ptr<Immediate> droplets;
     std::array<std::unique_ptr<Immediate>, 2> colorEffects;
     Immediate *colorEffect = nullptr;
     std::array<void *, rw::GSALPHATESTREF + 1> states{};
@@ -44,6 +45,7 @@ struct DeviceContext {
     unsigned presented = 0;
     unsigned texturedIm2D = 0;
     unsigned colorEffectDraws = 0;
+    unsigned dropletDraws = 0;
 };
 
 DeviceContext context;
@@ -62,6 +64,7 @@ void Stop()
     context.colorEffect = nullptr;
     for (auto &effect : context.colorEffects)
         effect.reset();
+    context.droplets.reset();
     context.immediate.reset();
     if (context.panel && context.panel->Device()) {
         vkDeviceWaitIdle(context.panel->Device());
@@ -101,6 +104,7 @@ int System(rw::DeviceReq request, void *argument, rw::int32 index)
         context.presented = 0;
         context.texturedIm2D = 0;
         context.colorEffectDraws = 0;
+        context.dropletDraws = 0;
         if (SDL_InitSubSystem(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER) != 0) {
             Fail(SDL_GetError());
             return 0;
@@ -191,6 +195,8 @@ bool BeginFrame()
     for (auto &effect : context.colorEffects)
         if (effect && !effect->BeginFrame())
             Fail("could not reset the Im2D color effect for the new frame");
+    if (context.droplets && !context.droplets->BeginFrame())
+        Fail("could not reset the screen droplets renderer for the new frame");
     BeginNativeWorldFrame();
     BeginNativeImmediate3DFrame();
     if (UploadNativeRasters(panel.PhysicalDevice(), panel.Device(), panel.Commands()) != VK_SUCCESS)
@@ -366,6 +372,14 @@ void *GetState(rw::int32 state)
     return state >= 0 && size_t(state) < context.states.size() ? context.states[size_t(state)] : nullptr;
 }
 
+uint32_t Im2DSamplerState()
+{
+    const auto filter = uint32_t(reinterpret_cast<uintptr_t>(GetState(rw::TEXTUREFILTER))) & 0xff;
+    const auto addressU = uint32_t(reinterpret_cast<uintptr_t>(GetState(rw::TEXTUREADDRESSU))) & 0xf;
+    const auto addressV = uint32_t(reinterpret_cast<uintptr_t>(GetState(rw::TEXTUREADDRESSV))) & 0xf;
+    return filter | (addressU << 8) | (addressV << 12);
+}
+
 void DrawIndexed(rw::PrimitiveType primitive, void *vertices, rw::int32 vertexCount,
                  void *indices, rw::int32 indexCount)
 {
@@ -408,12 +422,9 @@ void DrawIndexed(rw::PrimitiveType primitive, void *vertices, rw::int32 vertexCo
             Fail("Im2D draw exceeded the frame buffer");
         return;
     }
-    const auto filter = uint32_t(reinterpret_cast<uintptr_t>(GetState(rw::TEXTUREFILTER))) & 0xff;
-    const auto addressU = uint32_t(reinterpret_cast<uintptr_t>(GetState(rw::TEXTUREADDRESSU))) & 0xf;
-    const auto addressV = uint32_t(reinterpret_cast<uintptr_t>(GetState(rw::TEXTUREADDRESSV))) & 0xf;
     VkDescriptorImageInfo image{};
     bool alpha = false;
-    if (!ResolveNativeRaster(raster, filter | (addressU << 8) | (addressV << 12), image, alpha) ||
+    if (!ResolveNativeRaster(raster, Im2DSamplerState(), image, alpha) ||
         !immediate.DrawTextured(gpuVertices.data(), uint32_t(vertexCount), input, uint32_t(indexCount), image)) {
         Fail("could not record the textured Im2D draw");
         return;
@@ -590,6 +601,12 @@ bool StartNativeGraphics()
         (NativeGameRequested() && (!openImmediate(context.colorEffects[0], "gta3-color-filter", false) ||
                                    !openImmediate(context.colorEffects[1], "gta3-contrast", false))))
         Fail("could not load the Im2D or color effect SPIR-V shaders");
+    if (NativeGameRequested()) {
+        context.droplets = std::make_unique<Immediate>(*context.panel);
+        if (!context.droplets->OpenUV2((shaderDir + "/gta3-drops.vert.spv").c_str(),
+                                      (shaderDir + "/gta3-drops.frag.spv").c_str()))
+            Fail("could not load the screen droplets SPIR-V shaders");
+    }
     return !context.failed;
 }
 
@@ -623,10 +640,33 @@ void SetNativeColorEffect(NativeColorEffect effect, const float *first, const fl
     context.colorEffect->SetEffectParameters(first, second);
 }
 
+void DrawNativeScreenDroplets(const void *vertices, unsigned vertexCount, const unsigned short *indices,
+                              unsigned indexCount, rw::Texture *mask, rw::Texture *scene)
+{
+    if (context.failed || !context.rendering || !context.droplets || CameraIsOffscreen(context.camera))
+        return;
+    VkDescriptorImageInfo first{}, second{};
+    bool alpha = false;
+    if (!mask || !ResolveNativeRaster(mask->raster, Im2DSamplerState(), first, alpha) ||
+        !ResolveNativeRaster(scene, second, alpha)) {
+        Fail("could not resolve the screen droplets textures");
+        return;
+    }
+    context.droplets->BeginDraws(context.panel->Commands());
+    if (!context.droplets->DrawTexturedUV2(vertices, vertexCount, indices, indexCount, first, second)) {
+        Fail("could not record the screen droplets");
+        return;
+    }
+    ++context.dropletDraws;
+}
+
 int RunNativeDeviceProbe(rw::EngineOpenParams &parameters)
 {
     if (!rw::Engine::init())
         return 1;
+    rw::registerSkinPlugin();
+    rw::registerHAnimPlugin();
+    rw::registerMatFXPlugin();
     const bool opened = ConfigureNativeDevice() && rw::Engine::open(&parameters);
     const bool started = opened && rw::Engine::start();
     if (started) {
@@ -637,7 +677,8 @@ int RunNativeDeviceProbe(rw::EngineOpenParams &parameters)
         rw::Camera *offscreen = CreateProbeCamera(frame, {64, 64}, rw::Raster::CAMERATEXTURE);
         const bool testColorEffects = NativeGameRequested();
         auto *capture = testColorEffects ? rw::Raster::create(1024, 512, 32, rw::Raster::CAMERATEXTURE) : nullptr;
-        if (!frame || !atomic || !camera || !offscreen || (testColorEffects && !capture))
+        auto *captureTexture = capture ? rw::Texture::create(capture) : nullptr;
+        if (!frame || !atomic || !camera || !offscreen || (testColorEffects && !captureTexture))
             Fail("could not initialize the probe camera rasters");
         rw::gl3::Im2DVertex vertices[3]{};
         constexpr float x[] = {320.0f, 450.0f, 190.0f};
@@ -707,23 +748,35 @@ int RunNativeDeviceProbe(rw::EngineOpenParams &parameters)
             }
             rw::im2d::RenderIndexedPrimitive(rw::PRIMTYPETRILIST, vertices, 3, indices, 3);
             SetNativeColorEffect(NativeColorEffect::None);
+            if (!context.failed && captureTexture && (i & 1)) {
+                const ImmediateVertexUV2 droplets[] = {
+                    {{260.0f, 250.0f, 0.0f, 1.0f, 255, 255, 255, 195, 0.0f, 0.0f}, 0.2f, 0.3f},
+                    {{300.0f, 320.0f, 0.0f, 1.0f, 255, 255, 255, 195, 0.5f, 1.0f}, 0.4f, 0.5f},
+                    {{220.0f, 320.0f, 0.0f, 1.0f, 255, 255, 255, 195, 1.0f, 0.0f}, 0.2f, 0.5f},
+                };
+                DrawNativeScreenDroplets(droplets, 3, indices, 3,
+                    atomic->geometry->matList.materials[0]->texture, captureTexture);
+            }
             SetState(rw::TEXTURERASTER, nullptr);
             camera->endUpdate();
             camera->showRaster(0);
         }
         const auto counts = GetNativeWorldProbeStats();
-        std::printf("Live RenderWare Vulkan draw counters: mesh=%u textured=%u im2d-textured=%u im3d=%u color-effect=%u\n",
+        std::printf("Live RenderWare Vulkan draw counters: mesh=%u textured=%u im2d-textured=%u im3d=%u color-effect=%u drops=%u\n",
                     unsigned(counts.meshDraws), unsigned(counts.texturedDraws), context.texturedIm2D,
-                    unsigned(counts.immediate3DDraws), context.colorEffectDraws);
+                    unsigned(counts.immediate3DDraws), context.colorEffectDraws, context.dropletDraws);
         if (!context.failed && (counts.meshDraws == 0 || counts.texturedDraws == 0 ||
             context.texturedIm2D == 0 || counts.immediate3DDraws == 0 ||
-            (testColorEffects && context.colorEffectDraws != ProbeFrameCount / 2)))
+            (testColorEffects && (context.colorEffectDraws != ProbeFrameCount / 2 ||
+                                 context.dropletDraws != ProbeFrameCount / 2))))
             Fail("the final frame missed required world or immediate draws");
         if (controller)
             SDL_GameControllerClose(controller);
         if (atomic)
             atomic->destroy();
-        if (capture)
+        if (captureTexture)
+            captureTexture->destroy();
+        else if (capture)
             capture->destroy();
         DestroyProbeCamera(offscreen);
         DestroyProbeCamera(camera);
