@@ -187,6 +187,8 @@ Para comparar la precarga de pipelines, ejecutar dos pasadas con `RE3_VK_WORLD_P
 
 El lanzador de Ports conserva localmente el perfil de variantes en `ports/gta3/vulkan-pipelines.txt`. La primera sesión registra las variantes observadas y la siguiente intenta precargarlas. El archivo se genera en cada equipo y queda fuera del paquete.
 
+La prueba en llvmpipe registró 11 variantes en la primera pasada y confirmó la precarga de las 11 en la segunda. Ambas pasadas cerraron normalmente. El peor intervalo entre los primeros 20 cuadros del motor fue 111,45 ms y 116,78 ms, respectivamente. Queda por comprobar el efecto en Mali con repeticiones comparables.
+
 ```sh
 RE3_REFERENCE_ROUTE=drive sh tools/r36h/run-reference.sh \
   /roms/ports-datos/gta3-referencia /ruta/sondas /tmp/gta3-base-01
