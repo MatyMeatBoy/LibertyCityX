@@ -219,6 +219,8 @@ Otra tanda a 59,936 Hz comparó el cambio de gotas con dos variantes sobre el mi
 
 En una pasada aparte, la consulta de tiempo GPU produjo 965 muestras válidas en Mali. Las 188 muestras dentro de la maniobra dieron p50 de 11,73 ms, p95 de 12,88 ms y p99 de 13,74 ms. Los tiempos del hilo de render y el retorno de presentación se midieron en paralelo como magnitudes independientes. En esa pasada a 59,936 Hz, sus medianas fueron 21,07 y 13,26 ms respectivamente.
 
+La traza de Portland en Mali-G31 con desglose de fases registró 193 intervalos en 7,009 s a 59,936 Hz, con 27,65 swaps/s, p95 de 40,13 ms, p99 de 62,32 ms y un máximo de 65,00 ms. La mediana de preparación de la lista y `PreRender` fue de 0,94 ms. Dibujar la escena tomó 16,38 ms de mediana y 18,59 ms en p99, dentro de 20,90 ms de mediana para todo el bloque de render. En el callback con mayor tiempo de render, 19,07 de 24,18 ms se emplearon dentro de `RenderScene`. Se observaron unas 650 llamadas de dibujo por cuadro y ninguna compilación de shader durante la maniobra. Los tiempos de estas fases son del hilo CPU e incluyen las esperas que ocurren dentro de las llamadas. El panel volvió a 77,378 Hz al salir.
+
 ## Vulkan nativo
 
 La prueba de presentación abrió `VK_KHR_display` en la Mali-G31 y presentó 90 cuadros de diagnóstico en el plano 0. Vulkan anuncia el modo como 60,000 Hz y DRM confirmó 640 × 480 a 59,936 Hz. Al terminar, `drm-refresh restore` devolvió `SETCRTC: No such file or directory` después de destruirse el framebuffer de Vulkan. Un turno posterior confirmó el panel a 77,378 Hz y pudo reaplicar el estado guardado. La segunda prueba reactiva fb0 con `FBIOBLANK(0)` antes de restaurar y conserva el archivo del modo si falla la restauración.
