@@ -261,6 +261,7 @@ bool CheckDisplay(const char *vertexSpv, const char *fragmentSpv, const std::vec
     }
     constexpr unsigned frameCount = 130;
     std::array<Uint64, frameCount> presented{};
+    std::array<Uint64, frameCount> recordTicks{};
     bool sampledColor = false;
     for (unsigned frame = 0; frame < frameCount; ++frame) {
         if (!panel.BeginFrame())
@@ -285,6 +286,7 @@ bool CheckDisplay(const char *vertexSpv, const char *fragmentSpv, const std::vec
         rendering.colorAttachmentCount = 1;
         rendering.pColorAttachments = &color;
         rendering.pDepthAttachment = &depth;
+        const Uint64 recordBegin = SDL_GetPerformanceCounter();
         drawTimer.Start(frame);
         vkCmdBeginRendering(panel.Commands(), &rendering);
         if (vertexSpv && !cachedDraws)
@@ -319,6 +321,7 @@ bool CheckDisplay(const char *vertexSpv, const char *fragmentSpv, const std::vec
         }
         vkCmdEndRendering(panel.Commands());
         drawTimer.Finish();
+        recordTicks[frame] = SDL_GetPerformanceCounter() - recordBegin;
         if (!batches.empty() && frame + 1 == frameCount)
             sampledColor = immediate.SampleColor(sample);
         if (!panel.Present() || !drew)
@@ -327,15 +330,22 @@ bool CheckDisplay(const char *vertexSpv, const char *fragmentSpv, const std::vec
     }
     const double frequency = double(SDL_GetPerformanceFrequency());
     std::array<double, frameCount - 11> intervals{};
-    for (unsigned frame = 10; frame + 1 < frameCount; ++frame)
+    std::array<double, frameCount - 11> recording{};
+    for (unsigned frame = 10; frame + 1 < frameCount; ++frame) {
         intervals[frame - 10] = (presented[frame] - presented[frame - 1]) * 1000.0 / frequency;
+        recording[frame - 10] = recordTicks[frame] * 1000.0 / frequency;
+    }
     std::sort(intervals.begin(), intervals.end());
+    std::sort(recording.begin(), recording.end());
     const double rate = intervals.size() * frequency / (presented[frameCount - 2] - presented[9]);
     std::printf("Vulkan display presented %u frames (%s)\n", frameCount,
                 vertexSpv ? "indexed draw" : "clear");
     std::printf("Present returns after warmup: %.2f/s, p95 %.3f ms, p99 %.3f ms, max %.3f ms\n",
                 rate, intervals[(95 * intervals.size() + 99) / 100 - 1],
                 intervals[(99 * intervals.size() + 99) / 100 - 1], intervals.back());
+    std::printf("CPU recording after warmup: p50 %.3f ms, p95 %.3f ms\n",
+                recording[(50 * recording.size() + 99) / 100 - 1],
+                recording[(95 * recording.size() + 99) / 100 - 1]);
     drawTimer.Report();
     if (cachedDraws)
         std::puts("Vulkan draw commands were recorded once");
