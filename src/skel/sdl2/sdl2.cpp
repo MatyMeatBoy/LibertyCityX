@@ -1339,8 +1339,10 @@ main(int argc, char *argv[])
 	}
 
 #ifdef RE3_NATIVE_VULKAN
-	if (re3::vulkan::NativeDeviceActive())
+	if (re3::vulkan::NativeDeviceActive()) {
+		RsGlobal.maxFPS = 60;
 		fprintf(stderr, "re3 experimental renderer: Vulkan\n");
+	}
 #endif
 	psPostRWinit();
 

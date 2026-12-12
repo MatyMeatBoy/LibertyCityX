@@ -58,10 +58,14 @@ struct Trace {
 		if (!path || !*path)
 			return;
 		samples.reserve(Capacity);
-		// Keep the ordinary cap unless the diagnostic explicitly requests 60.
+		// Keep the selected backend's cap unless the diagnostic requests a comparison rate.
 		const char *cap = getenv("RE3_TEST_CAP");
-		if (cap && strcmp(cap, "60") == 0 && CMenuManager::m_PrefsFrameLimiter)
-			RsGlobal.maxFPS = 60;
+		if (cap && CMenuManager::m_PrefsFrameLimiter) {
+			if (strcmp(cap, "60") == 0)
+				RsGlobal.maxFPS = 60;
+			else if (strcmp(cap, "30") == 0)
+				RsGlobal.maxFPS = 30;
+		}
 	}
 
 	~Trace()
