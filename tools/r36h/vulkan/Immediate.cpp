@@ -389,6 +389,16 @@ void Immediate::BeginFrame()
     usedIndices = 0;
 }
 
+void Immediate::BeginDraws()
+{
+    const auto commands = panel.Commands();
+    const VkDeviceSize vertexOffset = 0;
+    vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+    vkCmdBindVertexBuffers(commands, 0, 1, &buffer, &vertexOffset);
+    vkCmdBindIndexBuffer(commands, buffer, IndexStart, VK_INDEX_TYPE_UINT16);
+    boundMaterial = size_t(-1);
+}
+
 bool Immediate::SampleColor(VkOffset2D sample)
 {
     return panel.CopyColorSamples(buffer, SampleStart, sample);
@@ -435,12 +445,14 @@ bool Immediate::Draw(const Range &range, size_t material)
     if (material >= textures.size())
         return false;
     const auto commands = panel.Commands();
-    vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
-    vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1,
-                            &textures[material].set, 0, nullptr);
-    vkCmdBindVertexBuffers(commands, 0, 1, &buffer, &range.vertexOffset);
-    vkCmdBindIndexBuffer(commands, buffer, range.indexOffset, VK_INDEX_TYPE_UINT16);
-    vkCmdDrawIndexed(commands, range.indexCount, 1, 0, 0, 0);
+    if (boundMaterial != material) {
+        vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1,
+                                &textures[material].set, 0, nullptr);
+        boundMaterial = material;
+    }
+    vkCmdDrawIndexed(commands, range.indexCount, 1,
+                     uint32_t((range.indexOffset - IndexStart) / sizeof(uint16_t)),
+                     int32_t(range.vertexOffset / sizeof(ImmediateVertex)), 0);
     return true;
 }
 

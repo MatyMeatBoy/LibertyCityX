@@ -189,6 +189,8 @@ bool CheckDisplay(const char *vertexSpv, const char *fragmentSpv, const std::vec
         rendering.pColorAttachments = &color;
         rendering.pDepthAttachment = &depth;
         vkCmdBeginRendering(panel.Commands(), &rendering);
+        if (vertexSpv)
+            immediate.BeginDraws();
 
         const float x = float(extent.width - 96) * frame / (frameCount - 1);
         const float y = float(extent.height) / 2.0f - 48.0f;
