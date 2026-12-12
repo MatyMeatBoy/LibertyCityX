@@ -59,12 +59,35 @@ struct alignas(16) LightmappedWorldUniforms {
 };
 static_assert(offsetof(LightmappedWorldUniforms, lightmap) == 800);
 
+struct alignas(16) GlossUniforms {
+    WorldUniforms common;
+    std::array<float, 4> eye{}, reflection{};
+};
+static_assert(offsetof(GlossUniforms, eye) == 800);
+static_assert(offsetof(GlossUniforms, reflection) == 816);
+
 struct alignas(16) SkinUniforms {
     WorldUniforms common;
     std::array<std::array<float, 16>, 64> bones{};
 };
 static_assert(offsetof(SkinUniforms, bones) == 800);
 static_assert(sizeof(SkinUniforms) == 4896);
+
+struct alignas(16) RimParameters {
+    std::array<float, 4> viewDirection{}, rampStart{}, rampEnd{}, tuning{};
+};
+
+struct alignas(16) RimUniforms {
+    WorldUniforms common;
+    RimParameters rim;
+};
+static_assert(offsetof(RimUniforms, rim) == 800);
+
+struct alignas(16) RimSkinUniforms {
+    SkinUniforms skinned;
+    RimParameters rim;
+};
+static_assert(offsetof(RimSkinUniforms, rim) == 4896);
 
 struct alignas(16) EnvironmentUniforms {
     WorldUniforms common;

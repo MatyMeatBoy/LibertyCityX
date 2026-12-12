@@ -27,7 +27,7 @@ namespace {
 constexpr uint32_t DrawCapacity = 8192;
 constexpr uint32_t SkinDrawCapacity = 1024;
 constexpr VkDeviceSize MeshCapacity = 32 * 1024 * 1024;
-enum Shader { Default, LocalLights, Vehicle, Skin, SkinLocalLights, LightmappedWorld, ShaderCount };
+enum Shader { Default, LocalLights, Vehicle, Skin, SkinLocalLights, LightmappedWorld, Rim, RimSkin, Gloss, ShaderCount };
 
 struct MeshDraw {
     VkDeviceSize vertexOffset;
@@ -198,7 +198,7 @@ bool NativeWorld::Open()
     const auto device = panel.Device();
     const auto physical = panel.PhysicalDevice();
     if (uniforms.Open(physical, device, DrawCapacity, sizeof(VehicleUniforms)) != VK_SUCCESS ||
-        skinUniforms.Open(physical, device, SkinDrawCapacity, sizeof(SkinUniforms)) != VK_SUCCESS ||
+        skinUniforms.Open(physical, device, SkinDrawCapacity, sizeof(RimSkinUniforms)) != VK_SUCCESS ||
         CreateWorldSetLayout(device, 2, &setLayout) != VK_SUCCESS)
         return false;
     const VkDescriptorPoolSize sizes[] = {
@@ -220,7 +220,8 @@ bool NativeWorld::Open()
     const char *directory = std::getenv("RE3_VK_SHADER_DIR");
     const std::string root = directory && *directory ? directory : RE3_VK_SHADER_DIR;
     static constexpr const char *names[] = {"default", "default-local-lights", "gta3-vehicle", "skin",
-                                            "skin-local-lights", "gta3-world"};
+                                            "skin-local-lights", "gta3-world", "gta3-rim", "gta3-rim-skin",
+                                            "gta3-gloss"};
     for (size_t i = 0; i < ShaderCount; ++i) {
         shaders[i][0] = LoadModule(device, root + "/" + names[i] + ".vert.spv");
         shaders[i][1] = LoadModule(device, root + "/" + names[i] + ".frag.spv");
@@ -460,7 +461,8 @@ VkPipeline NativeWorld::Pipeline(Shader shader, const WorldPipelineState &state)
         return existing->second;
     VkPipeline pipeline{};
     if (CreateWorldPipeline(panel.Device(), cache, layout, shaders[shader][0], shaders[shader][1],
-                            WorldVertexInput(shader == Skin || shader == SkinLocalLights), state, &pipeline) != VK_SUCCESS)
+                            WorldVertexInput(shader == Skin || shader == SkinLocalLights || shader == RimSkin),
+                            state, &pipeline) != VK_SUCCESS)
         return VK_NULL_HANDLE;
     pipelines.emplace(key, pipeline);
     return pipeline;
@@ -492,6 +494,9 @@ void NativeWorld::Draw(rw::Atomic &atomic)
     const auto pose = skinned ? BuildNativeSkinPose(worldMatrix, *skin, rw::Skin::getHierarchy(&atomic)) :
                                 std::vector<std::array<float, 16>>{};
     auto envmap = white.Descriptor();
+    RimUniforms rimData;
+    RimSkinUniforms skinnedData;
+    auto &skinData = skinnedData.skinned;
 #if defined(EXTENDED_PIPELINES)
     if (!skinned && CustomPipes::vehiclePipe && atomic.pipeline == CustomPipes::vehiclePipe &&
         CustomPipes::VehiclePipeSwitch == CustomPipes::VEHICLEPIPE_NEO) {
@@ -513,8 +518,23 @@ void NativeWorld::Draw(rw::Atomic &atomic)
         bool alpha = false;
         ResolveNativeRaster(CustomPipes::EnvMapTex, envmap, alpha);
     }
-    if (!skinned && CustomPipes::worldPipe && atomic.pipeline == CustomPipes::worldPipe && CustomPipes::LightmapEnable)
+    const bool gloss = !skinned && CustomPipes::glossPipe && atomic.pipeline == CustomPipes::glossPipe;
+    const bool lightmap = !skinned && CustomPipes::worldPipe && atomic.pipeline == CustomPipes::worldPipe;
+    if ((gloss || lightmap) && CustomPipes::LightmapEnable)
         shader = LightmappedWorld;
+    const auto *rimPipe = skinned ? CustomPipes::rimSkinPipe : CustomPipes::rimPipe;
+    if (rimPipe && atomic.pipeline == rimPipe && CustomPipes::RimlightEnable) {
+        shader = skinned ? RimSkin : Rim;
+        const auto rampStart = CustomPipes::RampStart.Get();
+        const auto rampEnd = CustomPipes::RampEnd.Get();
+        auto &rim = skinned ? skinnedData.rim : rimData.rim;
+        rim.viewDirection = Vector(camera->getFrame()->getLTM()->at);
+        rim.rampStart = {rampStart.r, rampStart.g, rampStart.b, rampStart.a};
+        rim.rampEnd = {rampEnd.r, rampEnd.g, rampEnd.b, rampEnd.a};
+        const auto strength = geometry.flags & rw::Geometry::LIGHT ?
+            CustomPipes::Scaling.Get() * CustomPipes::RimlightMult : 0.0f;
+        rim.tuning = {CustomPipes::Offset.Get(), CustomPipes::Scale.Get(), strength, 0.0f};
+    }
 #endif
     WorldPipelineState state;
     state.colorFormat = panel.Format();
@@ -538,7 +558,6 @@ void NativeWorld::Draw(rw::Atomic &atomic)
     const VkRect2D scissor{{0, 0}, extent};
     vkCmdSetViewport(commands, 0, 1, &viewport);
     vkCmdSetScissor(commands, 0, 1, &scissor);
-    SkinUniforms skinData;
     LightmappedWorldUniforms lightmapData;
     for (const auto &mesh : draw.meshes) {
         if (!mesh.material)
@@ -597,10 +616,14 @@ void NativeWorld::Draw(rw::Atomic &atomic)
             bool allocated;
             if (skinned) {
                 skinData.common = common;
-                allocated = skinUniforms.Append(skinData, offset);
+                allocated = shader == RimSkin ? skinUniforms.Append(skinnedData, offset) :
+                                                skinUniforms.Append(skinData, offset);
             } else if (shader == LightmappedWorld) {
                 lightmapData.common = common;
                 allocated = uniforms.Append(lightmapData, offset);
+            } else if (shader == Rim) {
+                rimData.common = common;
+                allocated = uniforms.Append(rimData, offset);
             } else {
                 allocated = uniforms.Append(data, offset);
             }
@@ -615,6 +638,43 @@ void NativeWorld::Draw(rw::Atomic &atomic)
             stats.vehicleDraws += shader == Vehicle;
         }
     }
+#if defined(EXTENDED_PIPELINES)
+    if (gloss && CustomPipes::GlossEnable) {
+        state.depthWrite = false;
+        state.blend = true;
+        state.source = VK_BLEND_FACTOR_ONE;
+        state.destination = VK_BLEND_FACTOR_ONE;
+        const auto pipeline = Pipeline(Gloss, state);
+        if (!pipeline)
+            return;
+        GlossUniforms glossData;
+        glossData.common = common;
+        glossData.common.alpha = WorldAlphaRange(WorldAlphaTest::Always, 0.0f);
+        glossData.eye = Vector(camera->getFrame()->getLTM()->pos);
+        glossData.reflection[0] = CustomPipes::GlossMult;
+        uint32_t offset{};
+        if (!uniforms.Append(glossData, offset))
+            return;
+        vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+        for (const auto &mesh : draw.meshes) {
+            if (!mesh.material || !mesh.material->texture)
+                continue;
+            VkDescriptorImageInfo base{};
+            bool alpha = false;
+            if (!ResolveNativeRaster(CustomPipes::GetGlossTex(mesh.material), base, alpha))
+                continue;
+            const auto set = Descriptor(base, envmap, false);
+            if (!set)
+                continue;
+            vkCmdBindVertexBuffers(commands, 0, 1, &meshBuffer, &mesh.vertexOffset);
+            vkCmdBindIndexBuffer(commands, meshBuffer, mesh.indexOffset, VK_INDEX_TYPE_UINT16);
+            vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &set, 1, &offset);
+            vkCmdDrawIndexed(commands, mesh.count, 1, 0, 0, 0);
+            ++stats.meshDraws;
+            ++stats.texturedDraws;
+        }
+    }
+#endif
 }
 
 void DrawAtomic(rw::Atomic *atomic)
