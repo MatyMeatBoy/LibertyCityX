@@ -16,8 +16,19 @@ VARIANTS = {
     "default": ("default.vert", "simple.frag", ("DIRECTIONALS",)),
     "default-no-alpha-test": ("default.vert", "simple.frag", ("DIRECTIONALS", "NO_ALPHATEST")),
     "default-local-lights": ("default.vert", "simple.frag", ("DIRECTIONALS", "POINTLIGHTS", "SPOTLIGHTS")),
+    "default-local-lights-no-alpha-test": (
+        "default.vert", "simple.frag", ("DIRECTIONALS", "POINTLIGHTS", "SPOTLIGHTS", "NO_ALPHATEST")),
     "skin": ("skin.vert", "simple.frag", ("DIRECTIONALS",)),
+    "skin-no-alpha-test": ("skin.vert", "simple.frag", ("DIRECTIONALS", "NO_ALPHATEST")),
+    "skin-local-lights": ("skin.vert", "simple.frag", ("DIRECTIONALS", "POINTLIGHTS", "SPOTLIGHTS")),
+    "skin-local-lights-no-alpha-test": (
+        "skin.vert", "simple.frag", ("DIRECTIONALS", "POINTLIGHTS", "SPOTLIGHTS", "NO_ALPHATEST")),
     "material-envmap": ("matfx_env.vert", "matfx_env.frag", ("DIRECTIONALS",)),
+    "material-envmap-no-alpha-test": ("matfx_env.vert", "matfx_env.frag", ("DIRECTIONALS", "NO_ALPHATEST")),
+    "material-envmap-local-lights": (
+        "matfx_env.vert", "matfx_env.frag", ("DIRECTIONALS", "POINTLIGHTS", "SPOTLIGHTS")),
+    "material-envmap-local-lights-no-alpha-test": (
+        "matfx_env.vert", "matfx_env.frag", ("DIRECTIONALS", "POINTLIGHTS", "SPOTLIGHTS", "NO_ALPHATEST")),
 }
 GAME_VARIANTS = {
     "gta3-drops": ("im2d_UV2.vert", "screenDroplet.frag", ()),
