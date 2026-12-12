@@ -3,6 +3,8 @@
 #include "ImmediateCapture.h"
 
 #include <SDL.h>
+#include <algorithm>
+#include <array>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -142,7 +144,8 @@ bool CheckDisplay(const char *vertexSpv, const char *fragmentSpv, const std::vec
         }
         sample = {x, y};
     }
-    constexpr unsigned frameCount = 90;
+    constexpr unsigned frameCount = 130;
+    std::array<Uint64, frameCount> presented{};
     bool sampledColor = false;
     for (unsigned frame = 0; frame < frameCount; ++frame) {
         if (!panel.BeginFrame())
@@ -197,9 +200,19 @@ bool CheckDisplay(const char *vertexSpv, const char *fragmentSpv, const std::vec
             sampledColor = immediate.SampleColor(sample);
         if (!panel.Present() || !drew)
             return false;
+        presented[frame] = SDL_GetPerformanceCounter();
     }
+    const double frequency = double(SDL_GetPerformanceFrequency());
+    std::array<double, frameCount - 11> intervals{};
+    for (unsigned frame = 10; frame + 1 < frameCount; ++frame)
+        intervals[frame - 10] = (presented[frame] - presented[frame - 1]) * 1000.0 / frequency;
+    std::sort(intervals.begin(), intervals.end());
+    const double rate = intervals.size() * frequency / (presented[frameCount - 2] - presented[9]);
     std::printf("Vulkan display presented %u frames (%s)\n", frameCount,
                 vertexSpv ? "indexed draw" : "clear");
+    std::printf("Present returns after warmup: %.2f/s, p95 %.3f ms, p99 %.3f ms, max %.3f ms\n",
+                rate, intervals[(95 * intervals.size() + 99) / 100 - 1],
+                intervals[(99 * intervals.size() + 99) / 100 - 1], intervals.back());
     if (!batches.empty())
         std::printf("Captured librw %s batches per frame: %zu\n",
                     replaySpatial ? "Im3D" : "Im2D", batches.size());
