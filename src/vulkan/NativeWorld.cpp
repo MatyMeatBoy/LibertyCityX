@@ -4,7 +4,9 @@
 #include "common.h"
 #include "Lights.h"
 #include "custompipes.h"
+#include "NativeMatFx.h"
 #include "NativeRaster.h"
+#include "NativeRenderTarget.h"
 #include "NativeSkinPose.h"
 #include "Panel.h"
 #include "Texture.h"
@@ -28,7 +30,8 @@ constexpr uint32_t DrawCapacity = 8192;
 constexpr uint32_t SkinDrawCapacity = 1024;
 constexpr VkDeviceSize MeshCapacity = 32 * 1024 * 1024;
 enum Shader {
-    Default, LocalLights, Vehicle, Skin, SkinLocalLights, LightmappedWorld, Rim, RimSkin, Gloss, Immediate3D, ShaderCount
+    Default, LocalLights, Vehicle, Skin, SkinLocalLights, LightmappedWorld, Rim, RimSkin, Gloss, Immediate3D,
+    Environment, EnvironmentLocalLights, ShaderCount
 };
 
 struct MeshDraw {
@@ -45,6 +48,8 @@ struct GeometryDraw {
 };
 
 using ImageBinding = std::pair<VkImageView, VkSampler>;
+using PipelineKey = std::tuple<Shader, VkFormat, VkFormat, VkFrontFace, VkPrimitiveTopology, VkCullModeFlags,
+                               bool, bool, bool, VkBlendFactor, VkBlendFactor>;
 
 struct NativeWorld {
     explicit NativeWorld(Panel &panel) : panel(panel) {}
@@ -76,8 +81,7 @@ struct NativeWorld {
     VkDeviceSize usedMeshBytes = 0;
     std::unordered_map<rw::Geometry *, GeometryDraw> geometryThisFrame;
     std::map<std::tuple<ImageBinding, ImageBinding, bool>, VkDescriptorSet> descriptors;
-    std::map<std::tuple<Shader, VkPrimitiveTopology, VkCullModeFlags, bool, bool, bool, VkBlendFactor, VkBlendFactor>,
-             VkPipeline> pipelines;
+    std::map<PipelineKey, VkPipeline> pipelines;
 };
 
 std::unique_ptr<NativeWorld> world;
@@ -197,6 +201,17 @@ VkPipelineVertexInputStateCreateInfo Immediate3DInput()
     return state;
 }
 
+void SetRenderViewport(VkCommandBuffer commands, bool inverted)
+{
+    const auto extent = NativeRenderExtent();
+    const float height = float(extent.height);
+    const VkViewport viewport{0.0f, inverted ? height : 0.0f, float(extent.width),
+                              inverted ? -height : height, 0.0f, 1.0f};
+    const VkRect2D scissor{{0, 0}, extent};
+    vkCmdSetViewport(commands, 0, 1, &viewport);
+    vkCmdSetScissor(commands, 0, 1, &scissor);
+}
+
 VkShaderModule LoadModule(VkDevice device, const std::string &filename)
 {
     std::ifstream file(filename, std::ios::binary | std::ios::ate);
@@ -244,11 +259,11 @@ bool NativeWorld::Open()
     const std::string root = directory && *directory ? directory : RE3_VK_SHADER_DIR;
     static constexpr const char *names[] = {"default", "default-local-lights", "gta3-vehicle", "skin",
                                             "skin-local-lights", "gta3-world", "gta3-rim", "gta3-rim-skin",
-                                            "gta3-gloss", "im3d"};
+                                            "gta3-gloss", "im3d", "material-envmap", "material-envmap-local-lights"};
     for (size_t i = 0; i < ShaderCount; ++i) {
         shaders[i][0] = LoadModule(device, root + "/" + names[i] + ".vert.spv");
         shaders[i][1] = LoadModule(device, root + "/" + names[i] + ".frag.spv");
-        if (!shaders[i][0] || !shaders[i][1])
+        if ((!shaders[i][0] || !shaders[i][1]) && i < Environment)
             return false;
     }
     VkBufferCreateInfo bufferInfo{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
@@ -487,8 +502,8 @@ VkDescriptorSet NativeWorld::Descriptor(const VkDescriptorImageInfo &base, const
 
 VkPipeline NativeWorld::Pipeline(Shader shader, const WorldPipelineState &state)
 {
-    const auto key = std::make_tuple(shader, state.topology, state.cullMode, state.depthTest, state.depthWrite,
-                                     state.blend, state.source, state.destination);
+    const PipelineKey key{shader, state.colorFormat, state.depthFormat, state.frontFace, state.topology, state.cullMode,
+                          state.depthTest, state.depthWrite, state.blend, state.source, state.destination};
     const auto existing = pipelines.find(key);
     if (existing != pipelines.end())
         return existing->second;
@@ -527,6 +542,8 @@ bool NativeWorld::DrawImmediate(rw::Camera &camera, const std::array<float, 16> 
     WorldPipelineState state;
     state.colorFormat = panel.Format();
     state.depthFormat = panel.DepthFormat();
+    const bool inverted = NativeRenderInverted();
+    state.frontFace = inverted ? VK_FRONT_FACE_CLOCKWISE : VK_FRONT_FACE_COUNTER_CLOCKWISE;
     state.topology = topology;
     const auto cull = rw::GetRenderState(rw::CULLMODE);
     state.cullMode = cull == rw::CULLBACK ? VK_CULL_MODE_BACK_BIT :
@@ -546,11 +563,7 @@ bool NativeWorld::DrawImmediate(rw::Camera &camera, const std::array<float, 16> 
     if (!pipeline || !uniforms.Append(data, offset))
         return false;
     const auto commands = panel.Commands();
-    const auto extent = panel.Extent();
-    const VkViewport viewport{0.0f, 0.0f, float(extent.width), float(extent.height), 0.0f, 1.0f};
-    const VkRect2D scissor{{0, 0}, extent};
-    vkCmdSetViewport(commands, 0, 1, &viewport);
-    vkCmdSetScissor(commands, 0, 1, &scissor);
+    SetRenderViewport(commands, inverted);
     vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
     vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &set, 1, &offset);
     vkCmdBindVertexBuffers(commands, 0, 1, &meshBuffer, &vertexOffset);
@@ -582,7 +595,8 @@ void NativeWorld::Draw(rw::Atomic &atomic)
     CameraUniforms(common, *camera);
     const auto &worldMatrix = *atomic.getFrame()->getLTM();
     common.world = PackNativeMatrix(worldMatrix);
-    Shader shader = LightUniforms(common, atomic) ? LocalLights : Default;
+    const bool hasLocalLights = LightUniforms(common, atomic);
+    Shader shader = hasLocalLights ? LocalLights : Default;
     const auto *skin = rw::Skin::get(&geometry);
     const bool skinned = skin && skin->numBones > 0 && skin->numBones <= 256 && skin->indices && skin->weights;
     if (skinned)
@@ -593,7 +607,10 @@ void NativeWorld::Draw(rw::Atomic &atomic)
     RimUniforms rimData;
     RimSkinUniforms skinnedData;
     auto &skinData = skinnedData.skinned;
+    bool useMatFx = !skinned && atomic.pipeline && atomic.pipeline == rw::matFXGlobals.pipelines[rw::platform];
 #if defined(EXTENDED_PIPELINES)
+    useMatFx |= !skinned && CustomPipes::vehiclePipe && atomic.pipeline == CustomPipes::vehiclePipe &&
+                CustomPipes::VehiclePipeSwitch == CustomPipes::VEHICLEPIPE_MATFX;
     if (!skinned && CustomPipes::vehiclePipe && atomic.pipeline == CustomPipes::vehiclePipe &&
         CustomPipes::VehiclePipeSwitch == CustomPipes::VEHICLEPIPE_NEO) {
         shader = Vehicle;
@@ -635,6 +652,8 @@ void NativeWorld::Draw(rw::Atomic &atomic)
     WorldPipelineState state;
     state.colorFormat = panel.Format();
     state.depthFormat = panel.DepthFormat();
+    const bool inverted = NativeRenderInverted();
+    state.frontFace = inverted ? VK_FRONT_FACE_CLOCKWISE : VK_FRONT_FACE_COUNTER_CLOCKWISE;
     state.topology = geometry.meshHeader->flags & rw::MeshHeader::TRISTRIP ?
         VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
     const auto cull = rw::GetRenderState(rw::CULLMODE);
@@ -642,19 +661,16 @@ void NativeWorld::Draw(rw::Atomic &atomic)
                      cull == rw::CULLFRONT ? VK_CULL_MODE_FRONT_BIT : VK_CULL_MODE_NONE;
     state.depthTest = rw::GetRenderState(rw::ZTESTENABLE);
     const bool depthWrite = rw::GetRenderState(rw::ZWRITEENABLE);
-    state.source = shader == Vehicle ? VK_BLEND_FACTOR_ONE : Blend(rw::GetRenderState(rw::SRCBLEND), state.source);
+    const auto sourceBlend = Blend(rw::GetRenderState(rw::SRCBLEND), state.source);
     state.destination = Blend(rw::GetRenderState(rw::DESTBLEND), state.destination);
     const auto alphaTest = AlphaTest(rw::GetRenderState(rw::ALPHATESTFUNC));
     const auto alphaRef = rw::GetRenderState(rw::ALPHATESTREF) / 255.0f;
     const bool emulateGs = rw::GetRenderState(rw::GSALPHATEST);
     const auto gsRef = rw::GetRenderState(rw::GSALPHATESTREF) / 255.0f;
     const auto commands = panel.Commands();
-    const auto extent = panel.Extent();
-    const VkViewport viewport{0.0f, 0.0f, float(extent.width), float(extent.height), 0.0f, 1.0f};
-    const VkRect2D scissor{{0, 0}, extent};
-    vkCmdSetViewport(commands, 0, 1, &viewport);
-    vkCmdSetScissor(commands, 0, 1, &scissor);
+    SetRenderViewport(commands, inverted);
     LightmappedWorldUniforms lightmapData;
+    EnvironmentUniforms environmentData;
     for (const auto &mesh : draw.meshes) {
         if (!mesh.material)
             continue;
@@ -673,6 +689,27 @@ void NativeWorld::Draw(rw::Atomic &atomic)
         bool textureAlpha = false;
         const bool textured = ResolveNativeRaster(material.texture, base, textureAlpha);
         auto effect = envmap;
+        Shader meshShader = shader;
+        if (useMatFx) {
+            const auto *matfx = rw::MatFX::get(mesh.material);
+            if (matfx && matfx->type == rw::MatFX::ENVMAP) {
+                const auto &env = matfx->fx[0].env;
+                bool alpha = false;
+                if (env.coefficient != 0.0f && ResolveNativeRaster(env.tex, effect, alpha)) {
+                    const auto variant = hasLocalLights ? EnvironmentLocalLights : Environment;
+                    if (shaders[variant][0] && shaders[variant][1]) {
+                        meshShader = variant;
+                        auto *frame = env.frame ? env.frame : camera->getFrame();
+                        environmentData.textureMatrix = NativeEnvironmentMatrix(*frame, rw::MatFX::envMapFlipU);
+                        const float clamp = rw::MatFX::envMapApplyLight ? 0.0f : 1.0f;
+                        environmentData.colorClamp = {clamp, clamp, clamp, clamp};
+                        environmentData.environmentColor = Color(rw::MatFX::envMapUseMatColor ?
+                                                                 material.color : rw::MatFX::envMapColor);
+                        environmentData.effectParams = {env.coefficient, env.fbAlpha ? 0.0f : 1.0f, 0.0f, 0.0f};
+                    }
+                }
+            }
+        }
 #if defined(EXTENDED_PIPELINES)
         if (shader == LightmappedWorld) {
             float strength = 0.0f;
@@ -686,7 +723,9 @@ void NativeWorld::Draw(rw::Atomic &atomic)
             lightmapData.lightmap = {strength, strength, strength, common.material[3]};
         }
 #endif
-        state.blend = mesh.alpha || textureAlpha || material.color.alpha != 255;
+        const bool environment = meshShader == Environment || meshShader == EnvironmentLocalLights;
+        state.blend = environment || mesh.alpha || textureAlpha || material.color.alpha != 255;
+        state.source = environment || shader == Vehicle ? VK_BLEND_FACTOR_ONE : sourceBlend;
         const auto set = Descriptor(base, effect, skinned);
         if (!set)
             continue;
@@ -705,7 +744,7 @@ void NativeWorld::Draw(rw::Atomic &atomic)
             const auto &pass = passes[i];
             common.alpha = WorldAlphaRange(pass.test, pass.reference);
             state.depthWrite = pass.depthWrite;
-            const auto pipeline = Pipeline(shader, state);
+            const auto pipeline = Pipeline(meshShader, state);
             uint32_t offset{};
             if (!pipeline)
                 continue;
@@ -720,6 +759,9 @@ void NativeWorld::Draw(rw::Atomic &atomic)
             } else if (shader == Rim) {
                 rimData.common = common;
                 allocated = uniforms.Append(rimData, offset);
+            } else if (environment) {
+                environmentData.common = common;
+                allocated = uniforms.Append(environmentData, offset);
             } else {
                 allocated = uniforms.Append(data, offset);
             }
