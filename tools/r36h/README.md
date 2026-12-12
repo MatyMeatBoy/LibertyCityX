@@ -122,3 +122,15 @@ CMAKE_BUILD_PARALLEL_LEVEL=7 bash tools/r36h/build-arm64.sh "$sysroot" "$overlay
 Los dos builds producen `src/re3` en sus respectivos directorios de salida. La variante SDL2/GLES corresponde a la ruta `re3` del lanzador. La variante GLFW/OpenGL de escritorio corresponde a `re3_gl`. El script imprime el SHA-256 de salida y deja el sysroot base y el submódulo intactos. Aplica el ajuste de librw sobre una copia dentro del directorio de compilación. En la ruta de escritorio, la declaración de shaders coincide con el contexto de OpenGL 3.3. Con SDL2 se verifica la creación del contexto antes de elegir un perfil y se continúa la lista de perfiles si el primero falla.
 
 La opción de una muestra del juego significa MSAA desactivado. SDL2 solicita cero muestras y cero búferes de MSAA para ese caso. Así se corrigió el fallo al elegir una configuración EGL en la prueba de arranque. GLFW conserva la ruta de teclado X11 cuando su biblioteca la proporciona. Las variantes se prueban con el cargador ARM64 de Focal bajo QEMU y Xvfb. Esta comprobación cubre el arranque, 18 swaps y salida, con audio nulo. La carga, la cadencia, el mando y el audio del dispositivo deben medirse en la R36H.
+
+## Recorrido de conducción
+
+La variable `RE3_PORTLAND_DRIVE=1` selecciona la ruta de conducción en `portland_start.c`. El conductor entra al auto de la primera misión y usa acelerador, dirección y freno. El analizador empieza con el primer acelerón desde un vehículo casi detenido, exige control continuo y comprueba que se ejercieron los tres mandos. Con `--require-impact` comprueba impulso registrado y pérdida de salud del vehículo.
+
+```sh
+python3 tools/r36h/summarize_drive.py /ruta/privada/core.csv --duration 7 --require-impact
+```
+
+En WSL con llvmpipe, el recorrido a 640 × 480 dio 29,18 y 29,68 pasos de juego/s al solicitar 30 y 60. El mismo auto, modelo 111, empezó a 4 mm entre las dos posiciones registradas. Ambas pasadas recibieron un impacto con daño y mantuvieron activa la misión. A 320 × 240 se midieron 29,43–29,47 pasos/s con tope de 30 y 42,26–52,79 al solicitar 60. El daño varió también entre pasadas al mismo tope. Estos datos comprueban el recorrido y sus señales de control y colisión. El estado completo de tráfico y la equivalencia de físicas a 60 siguen abiertos.
+
+Con rasterizado desactivado en el diagnóstico de llvmpipe a 320 × 240, el umbral entero de 60 dejó un paso mínimo de 17,001 ms. Con el reloj de precisión completa, dos pasadas dieron 16,668 ms de mínimo. El cambio habilitó pasos menores de 17 ms, con cadencias de 49,56–55,03 pasos/s frente a 47,72–54,18 con el umbral entero. El límite habitual de 30 conserva su reloj anterior. Esta prueba verifica la cuantización del limitador en PC. La cadencia real del panel y la equivalencia de la simulación requieren medir la consola.

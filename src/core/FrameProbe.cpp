@@ -33,8 +33,12 @@ struct Sample {
 	float stepMs;
 	bool paused, menu, cutscene, controls, mission, hasPlayer;
 	int vehicle;
+	uint32 lastVehicleContactMs;
+	int contacts, accelerate, brake, steering;
+	float vehicleHealth, impulse;
 	CVector player{0, 0, 0};
 	CVector facing{0, 0, 0};
+	CVector velocity{0, 0, 0};
 	CVector camera;
 };
 
@@ -66,15 +70,20 @@ struct Trace {
 		fprintf(file, "# re3 frame trace v1\n");
 		fprintf(file, "begin_ns,game_ns,audio_ns,render_ns,present_ns,end_ns,game_ms,"
 				"frame,logical,step_ms,mission_step_ms,paused,menu,cutscene,controls,mission,player,vehicle,"
-				"x,y,z,forward_x,forward_y,forward_z,camera_x,camera_y,camera_z\n");
+				"x,y,z,forward_x,forward_y,forward_z,camera_x,camera_y,camera_z,"
+				"vehicle_vx,vehicle_vy,vehicle_vz,vehicle_health,vehicle_contact_ms,contacts,impulse,"
+				"accelerate,brake,steering\n");
 		for (const Sample &s : samples) {
 			fprintf(file, "%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64
-					",%u,%u,%u,%.4f,%u,%d,%d,%d,%d,%d,%d,%d,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f\n",
+					",%u,%u,%u,%.4f,%u,%d,%d,%d,%d,%d,%d,%d,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f"
+					",%.6f,%.6f,%.6f,%.4f,%u,%d,%.6f,%d,%d,%d\n",
 					uint64_t(s.begin), uint64_t(s.game), uint64_t(s.audio), uint64_t(s.render),
 					uint64_t(s.present), uint64_t(s.end), s.gameMs, s.frame, s.logical, s.stepMs, s.missionStepMs,
 					s.paused, s.menu, s.cutscene, s.controls, s.mission, s.hasPlayer, s.vehicle,
 					s.player.x, s.player.y, s.player.z, s.facing.x, s.facing.y, s.facing.z,
-					s.camera.x, s.camera.y, s.camera.z);
+					s.camera.x, s.camera.y, s.camera.z,
+					s.velocity.x, s.velocity.y, s.velocity.z, s.vehicleHealth, s.lastVehicleContactMs,
+					s.contacts, s.impulse, s.accelerate, s.brake, s.steering);
 		}
 		fprintf(file, "# samples=%zu rejected=%zu cap=%d\n", samples.size(), rejected, RsGlobal.maxFPS);
 		if (ferror(file))
@@ -154,7 +163,8 @@ FrameProbe::~FrameProbe()
 	s.paused = CTimer::GetIsPaused();
 	s.menu = FrontEndMenuManager.m_bMenuActive;
 	s.cutscene = CCutsceneMgr::IsCutsceneProcessing();
-	s.controls = !CPad::GetPad(0)->ArePlayerControlsDisabled();
+	CPad *pad = CPad::GetPad(0);
+	s.controls = !pad->ArePlayerControlsDisabled();
 	s.mission = CTheScripts::IsPlayerOnAMission();
 	CPed *ped = FindPlayerPed();
 	s.hasPlayer = ped != nil;
@@ -164,6 +174,16 @@ FrameProbe::~FrameProbe()
 	if (player) {
 		s.player = player->GetPosition();
 		s.facing = player->GetForward();
+	}
+	if (vehicle) {
+		s.velocity = vehicle->GetMoveSpeed();
+		s.vehicleHealth = vehicle->m_fHealth;
+		s.lastVehicleContactMs = vehicle->m_nLastTimeCollided;
+		s.contacts = vehicle->m_nCollisionRecords;
+		s.impulse = vehicle->m_fDamageImpulse;
+		s.accelerate = pad->GetAccelerate();
+		s.brake = pad->GetBrake();
+		s.steering = pad->GetSteeringLeftRight();
 	}
 	s.camera = TheCamera.GetPosition();
 	trace.samples.push_back(s);

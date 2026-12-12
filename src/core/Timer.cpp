@@ -294,6 +294,11 @@ uint32 CTimer::GetCyclesPerMillisecond(void)
 
 uint32 CTimer::GetCurrentTimeInCycles(void)
 {
+	return uint32(GetCurrentTimeInCyclesPrecise());
+}
+
+double CTimer::GetCurrentTimeInCyclesPrecise(void)
+{
 #ifdef _WIN32
 	if ( _nCyclesPerMS != 0 )
 	{

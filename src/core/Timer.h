@@ -54,6 +54,8 @@ public:
 	static void Resume(void);
 	static uint32 GetCyclesPerMillisecond(void);
 	static uint32 GetCurrentTimeInCycles(void);
+	// The high-FPS limiter needs the fractional millisecond on POSIX.
+	static double GetCurrentTimeInCyclesPrecise(void);
 	static bool GetIsSlowMotionActive(void);
 	static void Stop(void);
 	static void StartUserPause(void);

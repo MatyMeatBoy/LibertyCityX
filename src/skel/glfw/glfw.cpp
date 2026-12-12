@@ -2289,10 +2289,12 @@ main(int argc, char *argv[])
 					
 					case GS_PLAYING_GAME:
 					{
-						float ms = (float)CTimer::GetCurrentTimeInCycles() / (float)CTimer::GetCyclesPerMillisecond();
+						const double cycles = RsGlobal.maxFPS >= 60
+							? CTimer::GetCurrentTimeInCyclesPrecise() : CTimer::GetCurrentTimeInCycles();
+						const double ms = cycles / CTimer::GetCyclesPerMillisecond();
 						if ( RwInitialised )
 						{
-							if (!CMenuManager::m_PrefsFrameLimiter || (1000.0f / (float)RsGlobal.maxFPS) < ms)
+							if (!CMenuManager::m_PrefsFrameLimiter || 1000.0 / RsGlobal.maxFPS < ms)
 								RsEventHandler(rsIDLE, (void *)TRUE);
 						}
 						break;
