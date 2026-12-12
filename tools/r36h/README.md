@@ -134,3 +134,14 @@ python3 tools/r36h/summarize_drive.py /ruta/privada/core.csv --duration 7 --requ
 En WSL con llvmpipe, el recorrido a 640 × 480 dio 29,18 y 29,68 pasos de juego/s al solicitar 30 y 60. El mismo auto, modelo 111, empezó a 4 mm entre las dos posiciones registradas. Ambas pasadas recibieron un impacto con daño y mantuvieron activa la misión. A 320 × 240 se midieron 29,43–29,47 pasos/s con tope de 30 y 42,26–52,79 al solicitar 60. El daño varió también entre pasadas al mismo tope. Estos datos comprueban el recorrido y sus señales de control y colisión. El estado completo de tráfico y la equivalencia de físicas a 60 siguen abiertos.
 
 Con rasterizado desactivado en el diagnóstico de llvmpipe a 320 × 240, el umbral entero de 60 dejó un paso mínimo de 17,001 ms. Con el reloj de precisión completa, dos pasadas dieron 16,668 ms de mínimo. El cambio habilitó pasos menores de 17 ms, con cadencias de 49,56–55,03 pasos/s frente a 47,72–54,18 con el umbral entero. El límite habitual de 30 conserva su reloj anterior. Esta prueba verifica la cuantización del limitador en PC. La cadencia real del panel y la equivalencia de la simulación requieren medir la consola.
+
+## Ejecutar la referencia con perfil aislado
+
+`run-reference.sh` toma un árbol de juego con el overlay de PortMaster aplicado, un directorio de sondas ARM64 y un directorio nuevo de resultados. Ejecuta el ELF suministrado y copia su INI a un perfil temporal. Los datos grandes se leen mediante enlaces del sistema de archivos temporal de Linux. Se crean carpetas de partidas, MP3 y cachés propias del perfil.
+
+```sh
+RE3_REFERENCE_ROUTE=drive sh tools/r36h/run-reference.sh \
+  /roms/ports-datos/gta3-referencia /ruta/sondas /tmp/gta3-base-01
+```
+
+Ejecutar desde el turno de medición de USBdiag, con el entorno de vídeo, audio y mando que corresponda al lanzador. El script conserva la selección de binario por `glxinfo`; la entrada automatizada requiere el resultado SDL2. Guarda los hashes de entrada, las trazas GL y de swap, el log del juego y dos lecturas del estado DRM si el sistema las expone. Usar la corrida de apertura para comprobar el tramo alcanzado antes de comparar tasas. Para reproducir condiciones de caché, conservar el mismo criterio de perfil y fase en ambas variantes.
