@@ -54,6 +54,8 @@ La traza de motor v3 registra el instante de retorno de la presentación. `summa
 
 La traza v4 añade los subpasos planificados, las comprobaciones ejecutadas y las restauraciones de posición del vehículo del jugador. El informe del recorrido usa estos contadores para distinguir un impacto de los cuadros en los que el motor decidió retroceder el movimiento.
 
+Una pareja v4 sin generación ambiental dio 499 comprobaciones y 5 restauraciones al limitar a 30, frente a 443 y 127 al limitar a 60. El máximo de subpasos por cuadro fue 7 y 3. En la segunda pasada, las restauraciones se repitieron del segundo 2 al 6 y ninguna de esas muestras tuvo menos comprobaciones que subpasos planificados. La segunda pasada alcanzó 44,08 presentaciones/s en llvmpipe. El siguiente contraste debe identificar los contactos que sostienen la restauración al final del paso, y repetir la prueba en el hardware objetivo.
+
 ## Auditoría del reloj de juego
 
 | Contrato | Ruta observada | Prueba a igualdad de tiempo e input |
