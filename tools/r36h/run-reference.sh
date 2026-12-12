@@ -87,6 +87,13 @@ sha256sum "$engine" "$game/re3.ini" > "$result/inputs.sha256"
 printf 'binary=%s\n' "$exe" > "$result/backend.txt"
 
 preload="$probes/swap_trace.so:$probes/gl_trace.so"
+if [ -n "${RE3_GPU_TRACE:-}" ]; then
+    if [ "$exe" != re3 ] || [ ! -r "$probes/gpu_trace.so" ]; then
+        printf '%s\n' 'The GPU timer requires the SDL2 build and gpu_trace.so.' >&2
+        exit 1
+    fi
+    preload="$preload:$probes/gpu_trace.so"
+fi
 capture_path=
 if [ "${RE3_REFERENCE_ROUTE:-}" = drive ]; then
     if [ "$exe" != re3 ] || [ ! -r "$probes/portland_start.so" ]; then

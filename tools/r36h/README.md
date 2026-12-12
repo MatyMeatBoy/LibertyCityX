@@ -92,6 +92,8 @@ python3 tools/r36h/summarize_gl.py /ruta/privada/gl.csv --core /ruta/privada/cor
 
 Poner la sonda GL en `LD_PRELOAD` después de la sonda de swap y antes del controlador de entrada. Aplicar `RE3_GL_TRACE` sólo al juego y usar una ruta de salida nueva. El analizador alinea ambas trazas al tramo con control.
 
+Para una pasada aparte, `RE3_GPU_TRACE` activa `gpu_trace.so` bajo SDL2 cuando el contexto admite `GL_EXT_disjoint_timer_query`. Cada muestra mide el intervalo GPU entre comandos alrededor del cuadro usando `GL_TIME_ELAPSED_EXT`. La sonda comprueba si el resultado está disponible y lo descarta si el reloj GPU cambió. Puede dejar muestras por recoger al cerrar. El intervalo incluye trabajo y esperas en la GPU y sigue siendo distinto del tiempo del hilo que llama a swap.
+
 SDL2, OpenGL ES 3.2 por llvmpipe y tope diagnóstico de 60. Antes del primer swap hubo 40 compilaciones y 20 enlaces en cada pasada. Las llamadas de compilación, enlace y consulta de estado sumaron entre 65 y 85 ms. La ventana jugable registró unas 602 llamadas de dibujo por cuadro y cero llamadas de compilación o enlace. La actividad interna del driver se mide por separado.
 
 | Orden de corrida | Swaps/s | p95 / p99 / peor intervalo | Copias de escena por cuadro |
@@ -124,6 +126,8 @@ CMAKE_BUILD_PARALLEL_LEVEL=7 bash tools/r36h/build-arm64.sh "$sysroot" "$overlay
 Los dos builds producen `src/re3` en sus respectivos directorios de salida. La variante SDL2/GLES corresponde a la ruta `re3` del lanzador. La variante GLFW/OpenGL de escritorio corresponde a `re3_gl`. El script imprime el SHA-256 de salida y deja el sysroot base y el submódulo intactos. Aplica el ajuste de librw sobre una copia dentro del directorio de compilación. En la ruta de escritorio, la declaración de shaders coincide con el contexto de OpenGL 3.3. Con SDL2 se verifica la creación del contexto antes de elegir un perfil y se continúa la lista de perfiles si el primero falla.
 
 `RE3_ARM64_VAOS=1` permite comparar la ruta VAO existente de librw en el build SDL2. Esa variante exige ES 3.0 o superior y corrige la vinculación de los vértices 3D inmediatos y la destrucción de VAO. Con QEMU y llvmpipe arrancó con ES 3.1, registró 18 swaps y cerró normalmente. El perfil habitual sigue disponible para la comparación.
+
+`RE3_ARM64_THINLTO=1` permite comparar ThinLTO con Clang y lld en el mismo sysroot. La variante de gotas compiló con esta opción y completó la prueba de 18 swaps en QEMU. El build SDL2 también admite `RE3_R36H_PANEL_60=1` directamente dentro de su selección KMSDRM, con la ruta de pantalla completa habitual disponible si el modo de 60 no coincide. El build con esta selección integrada completó la misma prueba de arranque en QEMU con un entorno X11.
 
 La opción de una muestra del juego significa MSAA desactivado. SDL2 solicita cero muestras y cero búferes de MSAA para ese caso. Así se corrigió el fallo al elegir una configuración EGL en la prueba de arranque. GLFW conserva la ruta de teclado X11 cuando su biblioteca la proporciona. Las variantes se prueban con el cargador ARM64 de Focal bajo QEMU y Xvfb. Esta comprobación cubre el arranque, 18 swaps y salida, con audio nulo. La carga, la cadencia, el mando y el audio del dispositivo deben medirse en la R36H.
 
@@ -196,3 +200,9 @@ Para mantener el modo de 59,936 Hz dentro del juego, la sonda SDL selecciona el 
 | Variante de gotas `91b48539` sobre el control | 27,31 | 40,44 ms | 63,03 ms | 64,18 ms | 0 por cuadro |
 
 La mediana de presentación bajó de 17,75 a 12,78 ms. El control registró aproximadamente 712 llamadas de dibujo por cuadro y la variante 654. Las colisiones variaron entre pasadas. La sonda admite `RE3_PORTLAND_RAIN=1` para activar la lluvia mediante la entrada habitual del juego en el perfil de diagnóstico.
+
+En la maniobra con lluvia a 59,936 Hz, ambas variantes conservaron una copia de escena en los 119 cuadros de la ventana. Se tomaron capturas en ambas. Esas ejecuciones sirven para inspeccionar el efecto, ya que la lectura del framebuffer altera la cadencia.
+
+En la maniobra instrumentada de streaming, `CStreaming::Update` registró p50 de 0,134 ms, p95 de 5,02 ms y p99 de 25,75 ms. En el peor cuadro de lógica, la actualización ocupó 29,18 de 31,11 ms. No se registraron esperas de `CdStreamSync` en esa ventana. Esto ubica los picos en la actualización del streaming y deja abierta la atribución a conversión, subida de texturas u otra parte de esa actualización.
+
+Con un frontend EGL/GBM de Mesa en una ruta temporal, Zink detectó el dispositivo Vulkan Mali-G31, pero el aviso de `fillModeNonSolid` y `shaderClipDistance` precedió al fallo de creación de la superficie GBM/EGL. El juego sigue usando el backend GLES del dispositivo.

@@ -1,0 +1,41 @@
+--- a/src/gl/gl3device.cpp
++++ b/src/gl/gl3device.cpp
+@@ -1537,6 +1537,29 @@
+ 	{ 0, 0, 0 },
+ };
+ 
++static void
++setFullscreenSDLMode(SDL_Window *win, const SDL_DisplayMode *requested)
++{
++	const char *prefer60 = getenv("RE3_R36H_PANEL_60");
++	const char *driver = SDL_GetCurrentVideoDriver();
++	if(prefer60 && strcmp(prefer60, "1") == 0 && driver && strcmp(driver, "KMSDRM") == 0 &&
++	   requested->w == 640 && requested->h == 480){
++		const int display = SDL_GetWindowDisplayIndex(win);
++		const int count = SDL_GetNumDisplayModes(display);
++		for(int i = 0; i < count; ++i){
++			SDL_DisplayMode mode;
++			if(SDL_GetDisplayMode(display, i, &mode) == 0 &&
++			   mode.w == requested->w && mode.h == requested->h &&
++			   mode.format == requested->format && mode.refresh_rate == 60){
++				if(SDL_SetWindowDisplayMode(win, &mode) == 0)
++					return;
++				break;
++			}
++		}
++	}
++	SDL_SetWindowDisplayMode(win, requested);
++}
++
+ static int
+ startSDL2(void)
+ {
+@@ -1563,7 +1586,7 @@
+ 		if(mode->flags & VIDEOMODEEXCLUSIVE) {
+ 			win = SDL_CreateWindow(glGlobals.winTitle, SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, mode->mode.w, mode->mode.h, SDL_WINDOW_RESIZABLE | SDL_WINDOW_OPENGL | SDL_WINDOW_FULLSCREEN);
+ 			if (win)
+-				SDL_SetWindowDisplayMode(win, &mode->mode);
++				setFullscreenSDLMode(win, &mode->mode);
+ 		} else {
+ 			win = SDL_CreateWindow(glGlobals.winTitle, SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, glGlobals.winWidth, glGlobals.winHeight, SDL_WINDOW_RESIZABLE | SDL_WINDOW_OPENGL);
+ 			if (win)

@@ -45,12 +45,17 @@ export PKG_CONFIG_SYSROOT_DIR="$sysroot"
 export PKG_CONFIG_LIBDIR="$target_lib/pkgconfig:$sysroot/usr/share/pkgconfig"
 unset PKG_CONFIG_PATH
 flags="--gcc-install-dir=$gcc_dir -mcpu=cortex-a35 -mno-outline-atomics"
+if [[ ${RE3_ARM64_THINLTO:-0} == 1 ]]; then
+    flags+=" -flto=thin"
+    linker_flags+=" -fuse-ld=lld -Wl,--thinlto-jobs=2"
+fi
 
 librw_stage="$build_dir/librw-source"
 mkdir -p -- "$librw_stage"
 cmake -E copy_directory "$source_dir/vendor/librw" "$librw_stage"
 sed -i 's/\r$//' "$librw_stage/src/gl/gl3device.cpp"
 patch --batch --forward --fuzz=0 -d "$librw_stage" -p1 < "$source_dir/tools/r36h/librw-gl-context.patch"
+patch --batch --forward --fuzz=0 -d "$librw_stage" -p1 < "$source_dir/tools/r36h/librw-sdl-panel.patch"
 if [[ ${RE3_ARM64_VAOS:-0} == 1 ]]; then
     if [[ $backend != sdl2 ]]; then
         printf '%s\n' 'La variante VAO de diagnóstico requiere SDL2 y OpenGL ES 3.' >&2
