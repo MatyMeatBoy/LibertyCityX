@@ -197,6 +197,48 @@ static void CaptureRoadCamera()
 	}
 }
 
+static void CapturePlayerVehicleTransform()
+{
+	static const char *path = std::getenv("RE3_VK_PLAYER_VEHICLE_TRACK");
+	static std::FILE *stream = nullptr;
+	static const CVehicle *tracked = nullptr;
+	static unsigned captured = 0;
+	if (!path)
+		return;
+	auto *vehicle = FindPlayerVehicle();
+	if (!vehicle || !vehicle->m_rwObject || RwObjectGetType(vehicle->m_rwObject) != rpCLUMP)
+		return;
+	if (tracked && tracked != vehicle)
+		return;
+	constexpr char magic[] = {'R', 'E', '3', 'V', 'E', 'H', 'M', 1};
+	if (!stream) {
+		stream = std::fopen(path, "wb");
+		if (!stream) {
+			std::perror(path);
+			path = nullptr;
+			return;
+		}
+		const uint32 model = vehicle->GetModelIndex();
+		if (std::fwrite(magic, sizeof(magic), 1, stream) != 1 ||
+		    std::fwrite(&model, sizeof(model), 1, stream) != 1) {
+			std::fclose(stream);
+			std::remove(path);
+			path = nullptr;
+			return;
+		}
+		tracked = vehicle;
+	}
+	rw::RawMatrix world;
+	rw::convMatrix(&world, RwFrameGetLTM(RpClumpGetFrame(vehicle->GetClump())));
+	const bool written = std::fwrite(&world, sizeof(world), 1, stream) == 1;
+	if (!written || ++captured == 130) {
+		if (std::fclose(stream) != 0 || !written)
+			std::remove(path);
+		stream = nullptr;
+		path = nullptr;
+	}
+}
+
 static void CaptureRoadMesh(CEntity *entity, bool road)
 {
 	static const char *singlePath = std::getenv("RE3_VK_ROAD_CAPTURE");
@@ -467,6 +509,7 @@ CRenderer::RenderRoads(void)
 #if defined(RE3_VULKAN_ROAD_CAPTURE) && defined(LIBRW)
 	if (!worldCaptureDirectory || roadCaptureCount > 0)
 		CaptureRoadCamera();
+	CapturePlayerVehicleTransform();
 	roadCaptureActive = false;
 #endif
 	POP_RENDERGROUP();
