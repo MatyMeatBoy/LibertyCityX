@@ -67,6 +67,10 @@ cmake -E copy_directory "$source_dir/vendor/librw" "$librw_stage"
 sed -i 's/\r$//' "$librw_stage/src/gl/gl3device.cpp"
 patch --batch --forward --fuzz=0 -d "$librw_stage" -p1 < "$source_dir/tools/r36h/librw-gl-context.patch"
 patch --batch --forward --fuzz=0 -d "$librw_stage" -p1 < "$source_dir/tools/r36h/librw-sdl-panel.patch"
+if [[ ${RE3_ARM64_ACTIVE_UNIFORMS:-0} == 1 ]]; then
+    sed -i 's/\r$//' "$librw_stage/src/gl/gl3shader.cpp" "$librw_stage/src/gl/rwgl3shader.h"
+    patch --batch --forward --fuzz=0 -d "$librw_stage" -p1 < "$source_dir/tools/r36h/librw-gl-active-uniforms.patch"
+fi
 if [[ ${RE3_ARM64_VAOS:-0} == 1 ]]; then
     if [[ $backend != sdl2 ]]; then
         printf '%s\n' 'La variante VAO de diagnóstico requiere SDL2 y OpenGL ES 3.' >&2

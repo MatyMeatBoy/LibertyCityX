@@ -1,0 +1,52 @@
+--- a/src/gl/rwgl3shader.h
++++ b/src/gl/rwgl3shader.h
+@@ -53,6 +53,8 @@
+ 	GLint *uniformLocations;
+ 	uint32 *serialNums;
+ 	int32 numUniforms;	// just to be sure!
++	uint8 activeUniformIDs[MAX_UNIFORMS];
++	uint8 numActiveUniforms;
+ 
+ 	static Shader *create(const char **vsrc, const char **fsrc);
+ //	static Shader *fromFiles(const char *vs, const char *fs);
+--- a/src/gl/gl3shader.cpp
++++ b/src/gl/gl3shader.cpp
+@@ -121,17 +121,11 @@
+ void
+ flushUniforms(void)
+ {
+-	for(int i = 0; i < uniformRegistry.numUniforms; i++){
+-		// this is bad!
+-		if(i >= currentShader->numUniforms){
+-			printf("trying to set uniform %d %s that doesn't exist!\n", i, uniformRegistry.uniforms[i].name);
+-			continue;
+-		}
+-
+-		int32 loc = currentShader->uniformLocations[i];
+-		if(loc == -1)
+-			continue;
+-
++	for(int i = currentShader->numUniforms; i < uniformRegistry.numUniforms; i++)
++		printf("trying to set uniform %d %s that doesn't exist!\n", i, uniformRegistry.uniforms[i].name);
++	for(int active = 0; active < currentShader->numActiveUniforms; active++){
++		const int i = currentShader->activeUniformIDs[active];
++		const GLint loc = currentShader->uniformLocations[i];
+ 		Uniform *u = &uniformRegistry.uniforms[i];
+ 		if(currentShader->serialNums[i] != u->serialNum)
+ 			switch(u->type){
+@@ -306,12 +300,15 @@
+ 	// query uniform locations
+ 	sh->program = program;
+ 	sh->numUniforms = uniformRegistry.numUniforms;
++	sh->numActiveUniforms = 0;
+ 	sh->uniformLocations = rwNewT(GLint, uniformRegistry.numUniforms, MEMDUR_EVENT | ID_DRIVER);
+ 	sh->serialNums = rwNewT(uint32, uniformRegistry.numUniforms, MEMDUR_EVENT | ID_DRIVER);
+ 	for(i = 0; i < uniformRegistry.numUniforms; i++){
+ 		sh->uniformLocations[i] = glGetUniformLocation(program,
+ 			uniformRegistry.uniforms[i].name);
+ 		sh->serialNums[i] = ~0;	// let's hope this means dirty
++		if(sh->uniformLocations[i] >= 0)
++			sh->activeUniformIDs[sh->numActiveUniforms++] = uint8(i);
+ 	}
+ 
+ 	// set samplers

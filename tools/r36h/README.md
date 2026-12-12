@@ -268,4 +268,8 @@ Con `RE3_VK_ROAD_PASS` apuntando a un directorio privado ya creado, el build de 
 
 Para esta captura, el cálculo CPU de profundidad, interpolación de UV y filtrado bilineal identifica el asfalto del material 3 en (320, 300) y predice RGB (28, 27, 26). Este píxel discrimina la selección de material de la prueba anterior, que se limitaba al borde de una sola malla.
 
+En la R36H se presentaron 130 cuadros con las 58 tandas y las ocho texturas originales. El píxel (320, 300) devolvió el RGB (28, 27, 26) previsto. El retorno de presentación dio 59,94/s, p95 de 16,802 ms, p99 de 16,813 ms y máximo de 16,817 ms. El panel volvió a 77,378 Hz y USBdiag devolvió código 0. Este resultado corresponde a las calles de un cuadro estático.
+
+`RE3_ARM64_ACTIVE_UNIFORMS=1` habilita un parche de librw para la comparación GLES. Al enlazar cada programa, registra los uniformes con ubicación activa. Así, el hilo de render recorre esa lista al preparar cada dibujo y conserva el seguimiento por número de serie. El build ARM64 con VAO y ThinLTO arrancó y cerró en QEMU tras 18 presentaciones. La comparación de rendimiento necesita un control con las mismas opciones y una pasada física de Portland.
+
 Con `RE3_VK_WORLD_PASS`, el build de captura añade objetos estáticos de la primera pasada de edificios a las calles del mismo cuadro. En QEMU se guardaron 8 calles y 24 edificios. El paquete contiene 6431 vértices, 3554 triángulos y 139 tandas, con 49 texturas compartidas de `inddbridge.txd`, `indust1.txd` e `indust2.txd`. Para el píxel (280, 220), la referencia CPU predice RGB (46, 45, 41) de una fachada opaca. La repetición conserva la cámara original y usa color por vértice con textura, sin reproducir aún todos los estados del juego.
