@@ -154,7 +154,7 @@ env HOME="$profile/home" XDG_DATA_HOME="$profile/home" XDG_CONFIG_HOME="$profile
     LD_LIBRARY_PATH="$libdir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" LD_PRELOAD="$preload" \
     RE3_SWAP_TRACE="$result/swap.csv" RE3_GL_TRACE="$result/gl.csv" RE3_PORTLAND_DRIVE=1 \
     RE3_CAPTURE_PATH="$capture_path" \
-    timeout -k 3s 65s "$engine" > "$result/game.log" 2>&1
+    timeout -k 3s "${RE3_REFERENCE_TIMEOUT:-65s}" "$engine" > "$result/game.log" 2>&1
 
 # A normal close flushes the enabled probes.
 if [ "$vulkan" = 1 ]; then

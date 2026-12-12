@@ -169,7 +169,7 @@ El perfil copia las cachés que el juego puede reescribir, incluido el par `mode
 
 Para probar una compilación con arranque jugable en Vulkan, ejecutar el perfil con `RE3_REFERENCE_VULKAN=1`, `RE3_DIAGNOSTIC_BINARY` apuntando al ELF y `RE3_VK_SHADER_DIR` a sus shaders compilados. `RE3_REFERENCE_ROUTE=drive` conserva el guion de conducción mediante eventos SDL. El perfil comprueba la línea de Vulkan directo en `game.log` y guarda la traza de motor `core.csv`.
 
-En PC, `RE3_VK_SDL_SURFACE=1` permite ejecutar el mismo perfil bajo X11. El informe exige la línea de Vulkan sobre la superficie SDL. Esta modalidad sirve para verificar el arranque, los recursos y el recorrido antes de medir el panel físico.
+En PC, `RE3_VK_SDL_SURFACE=1` permite ejecutar el mismo perfil bajo X11. El informe exige la línea de Vulkan sobre la superficie SDL. La ruta Vulkan empieza al entrar al menú. Al emular ARM64, `RE3_REFERENCE_TIMEOUT=110s` da más tiempo a la carga y al cierre del perfil. Esta modalidad sirve para verificar el arranque, los recursos y el recorrido antes de medir el panel físico.
 
 Para comparar la precarga de pipelines, ejecutar dos pasadas con `RE3_VK_WORLD_PIPELINES=/ruta/privada/pipelines.txt`. La primera debe empezar con un archivo ausente y terminar normalmente para registrar los estados usados. Reutilizar ese archivo y el mismo ejecutable en la segunda. Conservar por separado el tiempo de arranque y la cadencia durante el recorrido.
 
