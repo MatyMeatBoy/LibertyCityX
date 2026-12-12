@@ -7,10 +7,11 @@ import struct
 from pathlib import Path
 
 
-def pack(source, camera=False, material=None):
+def pack(source, camera=False, material=None, all_materials=False):
     positions, uv, triangles = [], [], []
     matrices = []
     current_material = None
+    material_indices = {}
     for line in source.read_text(encoding="ascii").splitlines():
         fields = line.split()
         if fields and fields[0] == "usemtl":
@@ -37,6 +38,11 @@ def pack(source, camera=False, material=None):
             if len(face) != 3:
                 raise ValueError("expected triangular faces")
             triangles.extend(face)
+            if all_materials:
+                if not current_material or not current_material.startswith("material_"):
+                    raise ValueError("triangle missing a material")
+                material_id = int(current_material.removeprefix("material_"))
+                material_indices.setdefault(material_id, []).extend(face)
 
     if not (3 <= len(positions) <= 10000 and 3 <= len(triangles) <= 10000):
         raise ValueError("mesh outside diagnostic buffer limits")
@@ -53,14 +59,27 @@ def pack(source, camera=False, material=None):
     output = bytearray(b"RE3IM3D\x01" if camera else b"RE3IM2D\x01")
     if camera:
         output.extend(struct.pack("<48f", *matrices))
-    output.extend(struct.pack("<II", len(positions), len(triangles)))
+    if all_materials and sorted(material_indices) != list(range(len(material_indices))):
+        raise ValueError("expected contiguous material IDs starting at zero")
+    vertices = bytearray()
     for i, (x, y, z, r, g, b) in enumerate(positions):
         colors = [round(255 * min(1, max(0, value))) for value in (r, g, b)]
         xyz = (x, y, z) if camera else ((x - mx) * scale * 0.75, (y - my) * scale,
                                         (z - mz) / max(depth, 1e-6))
-        output.extend(struct.pack("<4f4B2f", *xyz, 1, *colors, 255,
-                                  *(uv[i] if uv else (0, 0))))
-    output.extend(struct.pack(f"<{len(triangles)}H", *triangles))
+        vertices.extend(struct.pack("<4f4B2f", *xyz, 1, *colors, 255,
+                                    *(uv[i] if uv else (0, 0))))
+    batches = [material_indices[i] for i in sorted(material_indices)] if all_materials else [triangles]
+    for indices in batches:
+        if all_materials:
+            used = {index: i for i, index in enumerate(dict.fromkeys(indices))}
+            output.extend(struct.pack("<II", len(used), len(indices)))
+            for index in used:
+                output.extend(vertices[index * 28:(index + 1) * 28])
+            output.extend(struct.pack(f"<{len(indices)}H", *(used[index] for index in indices)))
+        else:
+            output.extend(struct.pack("<II", len(positions), len(indices)))
+            output.extend(vertices)
+            output.extend(struct.pack(f"<{len(indices)}H", *indices))
     return output, len(positions), len(triangles) // 3
 
 
@@ -69,9 +88,11 @@ def main():
     parser.add_argument("source", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--camera", action="store_true")
-    parser.add_argument("--material", type=int)
+    grouping = parser.add_mutually_exclusive_group()
+    grouping.add_argument("--material", type=int)
+    grouping.add_argument("--all-materials", action="store_true")
     args = parser.parse_args()
-    data, vertices, faces = pack(args.source, args.camera, args.material)
+    data, vertices, faces = pack(args.source, args.camera, args.material, args.all_materials)
     args.output.write_bytes(data)
     print(f"Prepared {vertices} vertices and {faces} triangles")
 

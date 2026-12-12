@@ -8,6 +8,7 @@
 #include <cstring>
 #include <cmath>
 #include <fstream>
+#include <string>
 #include <vector>
 
 namespace {
@@ -55,6 +56,24 @@ bool LoadCapture(const char *path, std::vector<Batch> &batches, float (&matrices
     return !batches.empty();
 }
 
+struct TextureFile {
+    std::vector<uint8_t> bytes;
+    VkExtent2D extent{};
+};
+
+bool LoadTexture(const std::string &path, TextureFile &texture)
+{
+    std::ifstream file(path, std::ios::binary);
+    uint32_t size[2]{};
+    if (!file.read(reinterpret_cast<char *>(size), sizeof(size)) ||
+        !size[0] || !size[1] || uint64_t(size[0]) * size[1] > 128 * 1024)
+        return false;
+    texture.extent = {size[0], size[1]};
+    texture.bytes.resize(size_t(size[0]) * size[1] * 4);
+    return file.read(reinterpret_cast<char *>(texture.bytes.data()), texture.bytes.size()) &&
+           file.peek() == std::char_traits<char>::eof();
+}
+
 bool CheckDisplay(const char *vertexSpv, const char *fragmentSpv, const std::vector<Batch> &batches,
                   const float *camera)
 {
@@ -69,27 +88,26 @@ bool CheckDisplay(const char *vertexSpv, const char *fragmentSpv, const std::vec
         255, 255, 255, 255, 0, 255, 0, 255,
         0, 255, 0, 255, 0, 255, 0, 255,
     };
-    std::vector<uint8_t> texture;
-    VkExtent2D textureExtent{2, 2};
-    if (const char *path = std::getenv("RE3_VK_TEXTURE_RGBA")) {
-        std::ifstream file(path, std::ios::binary);
-        uint32_t size[2]{};
-        if (!file.read(reinterpret_cast<char *>(size), sizeof(size)) ||
-            !size[0] || !size[1] || uint64_t(size[0]) * size[1] > 128 * 1024) {
-            std::fputs("Invalid RGBA texture dimensions\n", stderr);
-            return false;
+    std::vector<TextureFile> textures;
+    std::vector<re3::vulkan::ImmediateTexture> sources;
+    const char *directory = std::getenv("RE3_VK_MATERIAL_TEXTURES");
+    const char *single = std::getenv("RE3_VK_TEXTURE_RGBA");
+    if (directory && (batches.empty() || batches.size() > 64 || checkDepth || single))
+        return false;
+    if (directory || single) {
+        textures.resize(directory ? batches.size() : 1);
+        for (size_t i = 0; i < textures.size(); ++i) {
+            const std::string path = directory ? std::string(directory) + "/" + std::to_string(i) + ".rgba" : single;
+            if (!LoadTexture(path, textures[i])) {
+                std::fprintf(stderr, "Invalid RGBA texture: %s\n", path.c_str());
+                return false;
+            }
+            sources.push_back({textures[i].bytes.data(), textures[i].extent, true});
         }
-        textureExtent = {size[0], size[1]};
-        texture.resize(size_t(size[0]) * size[1] * 4);
-        if (!file.read(reinterpret_cast<char *>(texture.data()), texture.size()) ||
-            file.peek() != std::char_traits<char>::eof()) {
-            std::fputs("Invalid RGBA texture data length\n", stderr);
-            return false;
-        }
-    }
-    const auto *pixels = texture.empty() ? (checkTexture ? texels : nullptr) : texture.data();
+    } else if (checkTexture)
+        sources.push_back({texels, {2, 2}, false});
     if (vertexSpv && !immediate.Open(vertexSpv, fragmentSpv, checkDepth || replaySpatial,
-                                    pixels, textureExtent, replaySpatial, camera, !texture.empty()))
+                                    sources, replaySpatial, camera))
         return false;
     auto farBatches = checkDepth ? batches : std::vector<Batch>{};
     for (auto &batch : farBatches)
@@ -141,9 +159,10 @@ bool CheckDisplay(const char *vertexSpv, const char *fragmentSpv, const std::vec
         bool drew = true;
         if (!batches.empty()) {
             immediate.BeginFrame();
-            for (const auto &batch : batches) {
+            for (size_t i = 0; i < batches.size(); ++i) {
+                const auto &batch = batches[i];
                 if (!immediate.Draw(batch.vertices.data(), uint32_t(batch.vertices.size()),
-                                    batch.indices.data(), uint32_t(batch.indices.size()))) {
+                                    batch.indices.data(), uint32_t(batch.indices.size()), directory ? i : 0)) {
                     drew = false;
                     break;
                 }

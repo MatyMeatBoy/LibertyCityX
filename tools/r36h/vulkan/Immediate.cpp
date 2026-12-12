@@ -69,14 +69,16 @@ Immediate::~Immediate()
         vkDestroyDescriptorPool(device, descriptorPool, nullptr);
     if (descriptorLayout)
         vkDestroyDescriptorSetLayout(device, descriptorLayout, nullptr);
-    if (sampler)
-        vkDestroySampler(device, sampler, nullptr);
-    if (textureView)
-        vkDestroyImageView(device, textureView, nullptr);
-    if (textureImage)
-        vkDestroyImage(device, textureImage, nullptr);
-    if (textureMemory)
-        vkFreeMemory(device, textureMemory, nullptr);
+    for (const auto &texture : textures) {
+        if (texture.sampler)
+            vkDestroySampler(device, texture.sampler, nullptr);
+        if (texture.view)
+            vkDestroyImageView(device, texture.view, nullptr);
+        if (texture.image)
+            vkDestroyImage(device, texture.image, nullptr);
+        if (texture.memory)
+            vkFreeMemory(device, texture.memory, nullptr);
+    }
     if (mapped)
         vkUnmapMemory(device, memory);
     if (buffer)
@@ -86,14 +88,16 @@ Immediate::~Immediate()
 }
 
 bool Immediate::Open(const char *vertexSpv, const char *fragmentSpv, bool depthTest,
-                     const uint8_t *rgba, VkExtent2D textureExtent, bool spatial, const float *matrices,
-                     bool linearRepeat)
+                     const std::vector<ImmediateTexture> &sources, bool spatial, const float *matrices)
 {
     constexpr uint8_t white[] = {255, 255, 255, 255};
-    if (!rgba)
-        textureExtent = {1, 1};
-    return CreateBuffers() && CreateTexture(rgba ? rgba : white, textureExtent, linearRepeat) &&
-           CreateDescriptors(spatial, matrices) && CreatePipeline(vertexSpv, fragmentSpv, depthTest, spatial);
+    if (sources.size() > 64 || !CreateBuffers())
+        return false;
+    textures.resize(sources.empty() ? 1 : sources.size());
+    for (size_t i = 0; i < textures.size(); ++i)
+        if (!CreateTexture(textures[i], sources.empty() ? ImmediateTexture{white, {1, 1}, false} : sources[i]))
+            return false;
+    return CreateDescriptors(spatial, matrices) && CreatePipeline(vertexSpv, fragmentSpv, depthTest, spatial);
 }
 
 bool Immediate::CreateBuffers()
@@ -126,14 +130,15 @@ bool Immediate::CreateBuffers()
     return false;
 }
 
-bool Immediate::CreateTexture(const uint8_t *rgba, VkExtent2D extent, bool linearRepeat)
+bool Immediate::CreateTexture(Texture &texture, const ImmediateTexture &source)
 {
+    const auto extent = source.extent;
     const VkDeviceSize pixels = VkDeviceSize(extent.width) * extent.height;
-    if (!pixels || pixels > SampleStart / 4) {
+    if (!source.rgba || !pixels || pixels > SampleStart / 4) {
         std::fputs("RGBA texture exceeds immediate upload buffer\n", stderr);
         return false;
     }
-    std::memcpy(mapped, rgba, size_t(pixels * 4));
+    std::memcpy(mapped, source.rgba, size_t(pixels * 4));
     const auto device = panel.Device();
     VkImageCreateInfo image{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     image.imageType = VK_IMAGE_TYPE_2D;
@@ -144,10 +149,10 @@ bool Immediate::CreateTexture(const uint8_t *rgba, VkExtent2D extent, bool linea
     image.tiling = VK_IMAGE_TILING_OPTIMAL;
     image.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
     image.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-    if (!Check(vkCreateImage(device, &image, nullptr, &textureImage), "RGBA texture image"))
+    if (!Check(vkCreateImage(device, &image, nullptr, &texture.image), "RGBA texture image"))
         return false;
     VkMemoryRequirements required{};
-    vkGetImageMemoryRequirements(device, textureImage, &required);
+    vkGetImageMemoryRequirements(device, texture.image, &required);
     VkPhysicalDeviceMemoryProperties properties{};
     vkGetPhysicalDeviceMemoryProperties(panel.PhysicalDevice(), &properties);
     uint32_t type = 0;
@@ -161,20 +166,20 @@ bool Immediate::CreateTexture(const uint8_t *rgba, VkExtent2D extent, bool linea
     VkMemoryAllocateInfo allocate{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
     allocate.allocationSize = required.size;
     allocate.memoryTypeIndex = type;
-    if (!Check(vkAllocateMemory(device, &allocate, nullptr, &textureMemory), "RGBA texture memory") ||
-        !Check(vkBindImageMemory(device, textureImage, textureMemory, 0), "RGBA texture binding"))
+    if (!Check(vkAllocateMemory(device, &allocate, nullptr, &texture.memory), "RGBA texture memory") ||
+        !Check(vkBindImageMemory(device, texture.image, texture.memory, 0), "RGBA texture binding"))
         return false;
     VkImageViewCreateInfo view{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
-    view.image = textureImage;
+    view.image = texture.image;
     view.viewType = VK_IMAGE_VIEW_TYPE_2D;
     view.format = image.format;
     view.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
     VkSamplerCreateInfo sampling{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
-    sampling.minFilter = sampling.magFilter = linearRepeat ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
+    sampling.minFilter = sampling.magFilter = source.linearRepeat ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
     sampling.addressModeU = sampling.addressModeV = sampling.addressModeW =
-        linearRepeat ? VK_SAMPLER_ADDRESS_MODE_REPEAT : VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-    if (!Check(vkCreateImageView(device, &view, nullptr, &textureView), "RGBA texture view") ||
-        !Check(vkCreateSampler(device, &sampling, nullptr, &sampler), "RGBA texture sampler"))
+        source.linearRepeat ? VK_SAMPLER_ADDRESS_MODE_REPEAT : VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    if (!Check(vkCreateImageView(device, &view, nullptr, &texture.view), "RGBA texture view") ||
+        !Check(vkCreateSampler(device, &sampling, nullptr, &texture.sampler), "RGBA texture sampler"))
         return false;
 
     VkCommandPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
@@ -198,14 +203,14 @@ bool Immediate::CreateTexture(const uint8_t *rgba, VkExtent2D extent, bool linea
         transition.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
         transition.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
         transition.srcQueueFamilyIndex = transition.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        transition.image = textureImage;
+        transition.image = texture.image;
         transition.subresourceRange = view.subresourceRange;
         vkCmdPipelineBarrier(commands, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
                              0, 0, nullptr, 0, nullptr, 1, &transition);
         VkBufferImageCopy copy{};
         copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
         copy.imageExtent = image.extent;
-        vkCmdCopyBufferToImage(commands, buffer, textureImage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+        vkCmdCopyBufferToImage(commands, buffer, texture.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
         transition.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
         transition.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         transition.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
@@ -235,34 +240,41 @@ bool Immediate::CreateDescriptors(bool spatial, const float *matrices)
     layoutInfo.pBindings = bindings;
     if (!Check(vkCreateDescriptorSetLayout(device, &layoutInfo, nullptr, &descriptorLayout), "immediate descriptors"))
         return false;
+    const auto count = uint32_t(textures.size());
     const VkDescriptorPoolSize sizes[] = {
-        {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1}, {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1},
+        {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, count}, {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, count},
     };
     VkDescriptorPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-    poolInfo.maxSets = 1;
+    poolInfo.maxSets = count;
     poolInfo.poolSizeCount = 2;
     poolInfo.pPoolSizes = sizes;
     if (!Check(vkCreateDescriptorPool(device, &poolInfo, nullptr, &descriptorPool), "immediate descriptor pool"))
         return false;
     VkDescriptorSetAllocateInfo allocate{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
     allocate.descriptorPool = descriptorPool;
-    allocate.descriptorSetCount = 1;
-    allocate.pSetLayouts = &descriptorLayout;
-    if (!Check(vkAllocateDescriptorSets(device, &allocate, &descriptorSet), "immediate descriptor set"))
+    const std::vector<VkDescriptorSetLayout> layouts(count, descriptorLayout);
+    std::vector<VkDescriptorSet> sets(count);
+    allocate.descriptorSetCount = count;
+    allocate.pSetLayouts = layouts.data();
+    if (!Check(vkAllocateDescriptorSets(device, &allocate, sets.data()), "immediate descriptor sets"))
         return false;
     VkPhysicalDeviceProperties gpu{};
     vkGetPhysicalDeviceProperties(panel.PhysicalDevice(), &gpu);
     if (UniformStart % gpu.limits.minUniformBufferOffsetAlignment != 0)
         return false;
     const VkDescriptorBufferInfo uniformInfo{buffer, UniformStart, sizeof(ImmediateUniforms)};
-    const VkDescriptorImageInfo imageInfo{sampler, textureView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-    VkWriteDescriptorSet writes[] = {
-        {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, descriptorSet, 0, 0, 1,
-         VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, &uniformInfo, nullptr},
-        {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, descriptorSet, 1, 0, 1,
-         VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &imageInfo, nullptr, nullptr},
-    };
-    vkUpdateDescriptorSets(device, 2, writes, 0, nullptr);
+    for (size_t i = 0; i < textures.size(); ++i) {
+        auto &texture = textures[i];
+        texture.set = sets[i];
+        const VkDescriptorImageInfo imageInfo{texture.sampler, texture.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        VkWriteDescriptorSet writes[] = {
+            {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, texture.set, 0, 0, 1,
+             VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, &uniformInfo, nullptr},
+            {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, texture.set, 1, 0, 1,
+             VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &imageInfo, nullptr, nullptr},
+        };
+        vkUpdateDescriptorSets(device, 2, writes, 0, nullptr);
+    }
     const auto extent = panel.Extent();
     ImmediateUniforms uniforms{};
     uniforms.alpha[1] = 2.0f;
@@ -397,9 +409,10 @@ bool Immediate::PrintColorSamples(VkOffset2D sample) const
 }
 
 bool Immediate::Draw(const ImmediateVertex *vertices, uint32_t vertexCount,
-                     const uint16_t *indices, uint32_t indexCount)
+                     const uint16_t *indices, uint32_t indexCount, size_t material)
 {
-    if (!vertexCount || !indexCount || vertexCount > MaxVertices - usedVertices || indexCount > MaxIndices - usedIndices)
+    if (material >= textures.size() || !vertexCount || !indexCount ||
+        vertexCount > MaxVertices - usedVertices || indexCount > MaxIndices - usedIndices)
         return false;
     const VkDeviceSize vertexOffset = usedVertices * sizeof(*vertices);
     const VkDeviceSize indexOffset = IndexStart + usedIndices * sizeof(*indices);
@@ -408,7 +421,8 @@ bool Immediate::Draw(const ImmediateVertex *vertices, uint32_t vertexCount,
     std::memcpy(base + indexOffset, indices, indexCount * sizeof(*indices));
     const auto commands = panel.Commands();
     vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
-    vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &descriptorSet, 0, nullptr);
+    vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1,
+                            &textures[material].set, 0, nullptr);
     vkCmdBindVertexBuffers(commands, 0, 1, &buffer, &vertexOffset);
     vkCmdBindIndexBuffer(commands, buffer, indexOffset, VK_INDEX_TYPE_UINT16);
     vkCmdDrawIndexed(commands, indexCount, 1, 0, 0, 0);

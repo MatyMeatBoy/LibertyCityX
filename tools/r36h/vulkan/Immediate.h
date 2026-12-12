@@ -9,6 +9,11 @@ struct ImmediateVertex {
     uint8_t r, g, b, a;
     float u, v;
 };
+struct ImmediateTexture {
+    const uint8_t *rgba;
+    VkExtent2D extent;
+    bool linearRepeat;
+};
 
 // The position, color and UV have the same byte layout as librw's Im2DVertex.
 class Immediate
@@ -20,16 +25,24 @@ public:
     Immediate &operator=(const Immediate &) = delete;
 
     bool Open(const char *vertexSpv, const char *fragmentSpv, bool depthTest = false,
-              const uint8_t *rgba = nullptr, VkExtent2D textureExtent = {1, 1},
-              bool spatial = false, const float *matrices = nullptr, bool linearRepeat = false);
+              const std::vector<ImmediateTexture> &sources = {},
+              bool spatial = false, const float *matrices = nullptr);
     void BeginFrame();
-    bool Draw(const ImmediateVertex *vertices, uint32_t vertexCount, const uint16_t *indices, uint32_t indexCount);
+    bool Draw(const ImmediateVertex *vertices, uint32_t vertexCount, const uint16_t *indices,
+              uint32_t indexCount, size_t material = 0);
     bool SampleColor(VkOffset2D sample);
     bool PrintColorSamples(VkOffset2D sample) const;
 
 private:
     bool CreateBuffers();
-    bool CreateTexture(const uint8_t *rgba, VkExtent2D extent, bool linearRepeat);
+    struct Texture {
+        VkImage image = VK_NULL_HANDLE;
+        VkDeviceMemory memory = VK_NULL_HANDLE;
+        VkImageView view = VK_NULL_HANDLE;
+        VkSampler sampler = VK_NULL_HANDLE;
+        VkDescriptorSet set = VK_NULL_HANDLE;
+    };
+    bool CreateTexture(Texture &texture, const ImmediateTexture &source);
     bool CreateDescriptors(bool spatial, const float *matrices);
     bool CreatePipeline(const char *vertexSpv, const char *fragmentSpv, bool depthTest, bool spatial);
 
@@ -37,13 +50,9 @@ private:
     VkBuffer buffer = VK_NULL_HANDLE;
     VkDeviceMemory memory = VK_NULL_HANDLE;
     void *mapped = nullptr;
-    VkImage textureImage = VK_NULL_HANDLE;
-    VkDeviceMemory textureMemory = VK_NULL_HANDLE;
-    VkImageView textureView = VK_NULL_HANDLE;
-    VkSampler sampler = VK_NULL_HANDLE;
+    std::vector<Texture> textures;
     VkDescriptorSetLayout descriptorLayout = VK_NULL_HANDLE;
     VkDescriptorPool descriptorPool = VK_NULL_HANDLE;
-    VkDescriptorSet descriptorSet = VK_NULL_HANDLE;
     VkPipelineLayout layout = VK_NULL_HANDLE;
     VkPipeline pipeline = VK_NULL_HANDLE;
     uint32_t usedVertices = 0;
