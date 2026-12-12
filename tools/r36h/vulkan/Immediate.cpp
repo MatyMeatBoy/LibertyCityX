@@ -389,6 +389,14 @@ void Immediate::BeginFrame()
     usedIndices = 0;
 }
 
+void Immediate::SetCamera(const float *projectionAndView)
+{
+    static_assert(offsetof(ImmediateUniforms, view) ==
+                  offsetof(ImmediateUniforms, projection) + sizeof(ImmediateUniforms::projection));
+    auto *destination = static_cast<uint8_t *>(mapped) + UniformStart + offsetof(ImmediateUniforms, projection);
+    std::memcpy(destination, projectionAndView, sizeof(float) * 32);
+}
+
 void Immediate::BeginDraws(VkCommandBuffer target)
 {
     drawCommands = target;

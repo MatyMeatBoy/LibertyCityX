@@ -146,6 +146,24 @@ bool LoadTexture(const std::string &path, TextureFile &texture)
            file.peek() == std::char_traits<char>::eof();
 }
 
+bool LoadCameraTrack(const char *path, std::vector<std::array<float, 32>> &track)
+{
+    std::ifstream file(path, std::ios::binary);
+    char header[8];
+    if (!file.read(header, sizeof(header)) || std::memcmp(header, "RE3VIEW\1", sizeof(header)) != 0)
+        return false;
+    while (file.peek() != std::char_traits<char>::eof()) {
+        if (track.size() == 130)
+            return false;
+        auto &projectionAndView = track.emplace_back();
+        if (!file.read(reinterpret_cast<char *>(projectionAndView.data()), sizeof(projectionAndView)) ||
+            !std::all_of(projectionAndView.begin(), projectionAndView.end(),
+                         [](float value) { return std::isfinite(value); }))
+            return false;
+    }
+    return track.size() >= 2;
+}
+
 bool CheckDisplay(const char *vertexSpv, const char *fragmentSpv, const std::vector<Batch> &batches,
                   const float *camera)
 {
@@ -157,6 +175,13 @@ bool CheckDisplay(const char *vertexSpv, const char *fragmentSpv, const std::vec
     const bool checkDepth = !batches.empty() && std::getenv("RE3_VK_CHECK_DEPTH");
     const bool checkTexture = !batches.empty() && std::getenv("RE3_VK_CHECK_TEXTURE");
     const bool replaySpatial = camera || (!batches.empty() && std::getenv("RE3_VK_REPLAY_IM3D"));
+    std::vector<std::array<float, 32>> cameraTrack;
+    if (const char *path = std::getenv("RE3_VK_CAMERA_TRACK")) {
+        if (!camera || !LoadCameraTrack(path, cameraTrack)) {
+            std::fputs("A camera track requires an Im3D scene and at least two complete samples\n", stderr);
+            return false;
+        }
+    }
     constexpr uint8_t texels[] = {
         255, 255, 255, 255, 0, 255, 0, 255,
         0, 255, 0, 255, 0, 255, 0, 255,
@@ -266,6 +291,9 @@ bool CheckDisplay(const char *vertexSpv, const char *fragmentSpv, const std::vec
     for (unsigned frame = 0; frame < frameCount; ++frame) {
         if (!panel.BeginFrame())
             return false;
+        // The preceding submission has retired, including any secondary command buffer.
+        if (!cameraTrack.empty())
+            immediate.SetCamera(cameraTrack[frame % cameraTrack.size()].data());
         VkRenderingAttachmentInfo color{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
         color.imageView = panel.ColorView();
         color.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
@@ -349,6 +377,8 @@ bool CheckDisplay(const char *vertexSpv, const char *fragmentSpv, const std::vec
     drawTimer.Report();
     if (cachedDraws)
         std::puts("Vulkan draw commands were recorded once");
+    if (!cameraTrack.empty())
+        std::printf("Applied a track of %zu captured game camera samples\n", cameraTrack.size());
     if (!batches.empty())
         std::printf("Captured librw %s batches per frame: %zu\n",
                     replaySpatial ? "Im3D" : "Im2D", batches.size());

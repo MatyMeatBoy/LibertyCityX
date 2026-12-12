@@ -163,6 +163,40 @@ static unsigned roadCaptureCount;
 static bool roadCaptureActive;
 static bool worldCaptureFinished;
 
+static void CaptureRoadCamera()
+{
+	static const char *path = std::getenv("RE3_VK_CAMERA_TRACK");
+	static std::FILE *stream = nullptr;
+	static unsigned captured = 0;
+	const auto *camera = rw::engine->currentCamera;
+	if (!path || !camera)
+		return;
+	constexpr char magic[] = {'R', 'E', '3', 'V', 'I', 'E', 'W', 1};
+	static_assert(sizeof(rw::RawMatrix) == 16 * sizeof(float), "camera matrix layout");
+	if (!stream) {
+		stream = std::fopen(path, "wb");
+		if (!stream) {
+			std::perror(path);
+			path = nullptr;
+			return;
+		}
+		if (std::fwrite(magic, sizeof(magic), 1, stream) != 1) {
+			std::fclose(stream);
+			std::remove(path);
+			path = nullptr;
+			return;
+		}
+	}
+	const bool written = std::fwrite(&camera->devProj, sizeof(camera->devProj), 1, stream) == 1 &&
+	                     std::fwrite(&camera->devView, sizeof(camera->devView), 1, stream) == 1;
+	if (!written || ++captured == 130) {
+		if (std::fclose(stream) != 0 || !written)
+			std::remove(path);
+		stream = nullptr;
+		path = nullptr;
+	}
+}
+
 static void CaptureRoadMesh(CEntity *entity, bool road)
 {
 	static const char *singlePath = std::getenv("RE3_VK_ROAD_CAPTURE");
@@ -431,6 +465,8 @@ CRenderer::RenderRoads(void)
 		}
 	}
 #if defined(RE3_VULKAN_ROAD_CAPTURE) && defined(LIBRW)
+	if (!worldCaptureDirectory || roadCaptureCount > 0)
+		CaptureRoadCamera();
 	roadCaptureActive = false;
 #endif
 	POP_RENDERGROUP();
