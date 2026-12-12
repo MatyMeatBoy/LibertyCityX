@@ -31,6 +31,7 @@
 #include "Fire.h"
 #include "World.h"
 #include "Zones.h"
+#include "skeleton.h"
 
 #define DISTANCE_TO_SPAWN_ROADBLOCK_PEDS 51.0f
 #define DISTANCE_TO_SCAN_FOR_DANGER 11.0f
@@ -92,13 +93,22 @@ CCarCtrl::GenerateRandomCars()
 {
 	if (CCutsceneMgr::IsRunning())
 		return;
-	if (NumRandomCars < 30){
+	bool runTrafficTick = true;
+	uint32 trafficFrame = CTimer::GetFrameCounter();
+#ifdef FIX_BUGS
+	if (RsGlobal.maxFPS >= 60) {
+		// Keep startup countdown and spawn attempts on the 30 Hz clock.
+		runTrafficTick = CTimer::GetLogicalFramesPassed() != 0;
+		trafficFrame = CTimer::GetLogicalFrameCounter();
+	}
+#endif
+	if (runTrafficTick && NumRandomCars < 30){
 		if (CountDownToCarsAtStart == 0){
-			GenerateOneRandomCar();
+			GenerateOneRandomCar(trafficFrame);
 		}
 		else if (--CountDownToCarsAtStart == 0) {
 			for (int i = 0; i < 50; i++)
-				GenerateOneRandomCar();
+				GenerateOneRandomCar(trafficFrame);
 			CTheCarGenerators::GenerateEvenIfPlayerIsCloseCounter = 20;
 		}
 	}
@@ -108,7 +118,7 @@ CCarCtrl::GenerateRandomCars()
 }
 
 void
-CCarCtrl::GenerateOneRandomCar()
+CCarCtrl::GenerateOneRandomCar(uint32 trafficFrame)
 {
 	static int32 unk = 0;
 	CPlayerInfo* pPlayer = &CWorld::Players[CWorld::PlayerInFocus];
@@ -168,7 +178,7 @@ CCarCtrl::GenerateOneRandomCar()
 		testForCollision = true;
 		frontX = TheCamera.CamFrontXNorm;
 		frontY = TheCamera.CamFrontYNorm;
-		switch (CTimer::GetFrameCounter() & 1) {
+		switch (trafficFrame & 1) {
 		case 0:
 			/* Spawn a vehicle relatively far away from player. */
 			/* Forward to his current direction (camera direction). */
@@ -190,7 +200,7 @@ CCarCtrl::GenerateOneRandomCar()
 		frontX = vecPlayerVehicleSpeed.x / fPlayerVehicleSpeed;
 		frontY = vecPlayerVehicleSpeed.y / fPlayerVehicleSpeed;
 		testForCollision = false;
-		switch (CTimer::GetFrameCounter() & 3) {
+		switch (trafficFrame & 3) {
 		case 0:
 		case 1:
 			/* Spawn a vehicle in a very narrow gap in front of a player */
@@ -219,7 +229,7 @@ CCarCtrl::GenerateOneRandomCar()
 		frontX = vecPlayerVehicleSpeed.x / fPlayerVehicleSpeed;
 		frontY = vecPlayerVehicleSpeed.y / fPlayerVehicleSpeed;
 		testForCollision = false;
-		switch (CTimer::GetFrameCounter() & 3) {
+		switch (trafficFrame & 3) {
 		case 0:
 			/* Spawn a vehicle in a very narrow gap in front of a player */
 			angleLimit = 0.85f; /* approx 30 degrees */
@@ -248,7 +258,7 @@ CCarCtrl::GenerateOneRandomCar()
 		testForCollision = true;
 		frontX = TheCamera.CamFrontXNorm;
 		frontY = TheCamera.CamFrontYNorm;
-		switch (CTimer::GetFrameCounter() & 1) {
+		switch (trafficFrame & 1) {
 		case 0:
 			/* Spawn a vehicle relatively far away from player. */
 			/* Forward to his current direction (camera direction). */
