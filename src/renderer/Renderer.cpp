@@ -162,6 +162,26 @@ static const char *roadCaptureDirectory = worldCaptureDirectory ? worldCaptureDi
 static unsigned roadCaptureCount;
 static bool roadCaptureActive;
 static bool worldCaptureFinished;
+static bool WriteAtomicCapture(const char *path, RpAtomic *atomic, int model, const char *kind);
+
+struct VehicleCapture {
+	const char *directory;
+	int model;
+	unsigned count;
+};
+
+static RpAtomic *CaptureVehicleAtomic(RpAtomic *atomic, void *data)
+{
+	auto &capture = *static_cast<VehicleCapture *>(data);
+	if (!(RpAtomicGetFlags(atomic) & rpATOMICRENDER))
+		return atomic;
+	char path[1024];
+	const int length = std::snprintf(path, sizeof(path), "%s/vehicle-%03u.obj", capture.directory, capture.count);
+	if (length > 0 && size_t(length) < sizeof(path) &&
+	    WriteAtomicCapture(path, atomic, capture.model, "vehicle"))
+		++capture.count;
+	return atomic;
+}
 
 static void CaptureRoadCamera()
 {
@@ -227,6 +247,10 @@ static void CapturePlayerVehicleTransform()
 			return;
 		}
 		tracked = vehicle;
+		if (const char *directory = std::getenv("RE3_VK_PLAYER_VEHICLE_MESHES")) {
+			VehicleCapture capture{directory, vehicle->GetModelIndex(), 0};
+			RpClumpForAllAtomics(vehicle->GetClump(), CaptureVehicleAtomic, &capture);
+		}
 	}
 	rw::RawMatrix world;
 	rw::convMatrix(&world, RwFrameGetLTM(RpClumpGetFrame(vehicle->GetClump())));
@@ -239,41 +263,22 @@ static void CapturePlayerVehicleTransform()
 	}
 }
 
-static void CaptureRoadMesh(CEntity *entity, bool road)
+static bool WriteAtomicCapture(const char *path, RpAtomic *atomic, int model, const char *kind)
 {
-	static const char *singlePath = std::getenv("RE3_VK_ROAD_CAPTURE");
-	const bool capturePass = roadCaptureDirectory && roadCaptureActive && roadCaptureCount < 32;
-	const char *path = singlePath;
-	char filename[1024];
-	if (capturePass) {
-		const int length = std::snprintf(filename, sizeof(filename), "%s/road-%03u.obj",
-		                                 roadCaptureDirectory, roadCaptureCount);
-		if (length < 0 || size_t(length) >= sizeof(filename))
-			return;
-		path = filename;
-	}
-	if (!path || !rw::engine->currentCamera || !entity->m_rwObject ||
-	    RwObjectGetType(entity->m_rwObject) != rpATOMIC)
-		return;
-	auto *atomic = entity->GetAtomic();
 	const auto *geometry = atomic->geometry;
-	if (!geometry || !geometry->numMorphTargets || !geometry->triangles ||
+	const auto *camera = rw::engine->currentCamera;
+	if (!camera || !atomic->getFrame() || !geometry || !geometry->numMorphTargets || !geometry->triangles ||
 	    !geometry->morphTargets[0].vertices || geometry->numTriangles <= 0)
-		return;
+		return false;
 	const auto *vertices = geometry->morphTargets[0].vertices;
 	auto *file = std::fopen(path, "wb");
 	if (!file) {
 		std::perror(path);
-		if (capturePass)
-			roadCaptureDirectory = nullptr;
-		else
-			singlePath = nullptr;
-		return;
+		return false;
 	}
-	std::fprintf(file, "# re3 %s model %d\n", road ? "road" : "building", entity->GetModelIndex());
+	std::fprintf(file, "# re3 %s model %d\n", kind, model);
 	rw::RawMatrix world;
 	rw::convMatrix(&world, atomic->getFrame()->getLTM());
-	const auto *camera = rw::engine->currentCamera;
 	const rw::RawMatrix *matrices[] = {&camera->devProj, &camera->devView, &world};
 	for (const auto *matrix : matrices) {
 		const auto &m = *matrix;
@@ -327,9 +332,30 @@ static void CaptureRoadMesh(CEntity *entity, bool road)
 	if (std::fclose(file) != 0 || writeFailed) {
 		std::perror(path);
 		std::remove(path);
-	} else if (capturePass) {
-		++roadCaptureCount;
+		return false;
 	}
+	return true;
+}
+
+static void CaptureRoadMesh(CEntity *entity, bool road)
+{
+	static const char *singlePath = std::getenv("RE3_VK_ROAD_CAPTURE");
+	const bool capturePass = roadCaptureDirectory && roadCaptureActive && roadCaptureCount < 32;
+	if ((!capturePass && !singlePath) || !entity->m_rwObject ||
+	    RwObjectGetType(entity->m_rwObject) != rpATOMIC)
+		return;
+	const char *path = singlePath;
+	char filename[1024];
+	if (capturePass) {
+		const int length = std::snprintf(filename, sizeof(filename), "%s/road-%03u.obj",
+		                                 roadCaptureDirectory, roadCaptureCount);
+		if (length < 0 || size_t(length) >= sizeof(filename))
+			return;
+		path = filename;
+	}
+	if (WriteAtomicCapture(path, entity->GetAtomic(), entity->GetModelIndex(), road ? "road" : "building") &&
+	    capturePass)
+		++roadCaptureCount;
 	if (!capturePass)
 		singlePath = nullptr;
 }

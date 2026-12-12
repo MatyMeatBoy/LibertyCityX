@@ -90,22 +90,40 @@ def main():
     parser.add_argument("--camera", action="store_true")
     parser.add_argument("--road-pass", action="store_true",
                         help="merge road-*.obj from one camera and transform vertices to world space")
+    parser.add_argument("--vehicle-track", type=Path,
+                        help="merge vehicle-*.obj with vertices relative to the first vehicle pose")
     grouping = parser.add_mutually_exclusive_group()
     grouping.add_argument("--material", type=int)
     grouping.add_argument("--all-materials", action="store_true")
     args = parser.parse_args()
-    if args.road_pass:
+    if args.vehicle_track and args.road_pass:
+        parser.error("choose either --road-pass or --vehicle-track")
+    if args.road_pass or args.vehicle_track:
         if args.material is not None:
-            parser.error("--material applies to a single road")
-        data, vertices, faces = pack_pass(args.source, args.all_materials)
+            parser.error("--material applies to a single mesh")
+        data, vertices, faces = pack_pass(args.source, args.all_materials, args.vehicle_track)
     else:
         data, vertices, faces = pack(args.source, args.camera, args.material, args.all_materials)
     args.output.write_bytes(data)
     print(f"Prepared {vertices} vertices and {faces} triangles")
 
 
-def pack_pass(directory, all_materials):
-    paths = sorted(directory.glob("road-*.obj"))
+def vehicle_origin(track):
+    data = track.read_bytes()
+    if data[:8] != b"RE3VEHM\x01" or len(data) < 76 or (len(data) - 12) % 64:
+        raise ValueError("invalid vehicle motion track")
+    root = struct.unpack_from("<16f", data, 12)
+    axes = tuple(tuple(root[column * 4:column * 4 + 3]) for column in range(3))
+    for i, a in enumerate(axes):
+        for j, b in enumerate(axes):
+            if not math.isclose(sum(x * y for x, y in zip(a, b)), float(i == j), abs_tol=1e-4):
+                raise ValueError("vehicle root basis must be orthonormal")
+    return axes, root[12:15]
+
+
+def pack_pass(directory, all_materials, vehicle_track=None):
+    origin = vehicle_origin(vehicle_track) if vehicle_track else None
+    paths = sorted(directory.glob("vehicle-*.obj" if origin else "road-*.obj"))
     if not paths:
         raise ValueError("road pass has no captures")
     output = bytearray(b"RE3IM3D\x01")
@@ -134,6 +152,11 @@ def pack_pass(directory, all_materials):
                 position = struct.unpack_from("<4f", data, offset)
                 world_position = [sum(world[col * 4 + row] * position[col] for col in range(4))
                                   for row in range(3)]
+                if origin:
+                    axes, translation = origin
+                    relative = [value - center for value, center in zip(world_position, translation)]
+                    world_position = [sum(value * axis for value, axis in zip(relative, basis))
+                                      for basis in axes]
                 output.extend(struct.pack("<3f", *world_position))
                 output.extend(data[offset + 12:offset + 28])
                 offset += 28
