@@ -34,6 +34,10 @@ long _dwOperatingSystemVersion;
 #include "NativeDevice.h"
 #endif
 
+#ifdef __linux__
+extern "C" void RE3DiagnosticFrontendReady(void) __attribute__((weak));
+#endif
+
 #define MAX_SUBSYSTEMS		(16)
 
 rw::EngineOpenParams openParams;
@@ -1589,6 +1593,10 @@ main(int argc, char *argv[])
 
 						gGameState = GS_FRONTEND;
 						TRACE("gGameState = GS_FRONTEND;");
+#ifdef __linux__
+						if (RE3DiagnosticFrontendReady)
+							RE3DiagnosticFrontendReady();
+#endif
 						break;
 					}
 

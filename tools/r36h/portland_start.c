@@ -7,7 +7,7 @@
 #include <time.h>
 
 /* SDL2 diagnostic for a fresh profile. The route starts at the first GL swap
- * or at the first SDL event poll when running without GL. */
+ * or when the engine has entered the frontend on the Vulkan route. */
 struct RouteEvent {
     Uint32 ms;
     SDL_Keycode key;
@@ -139,6 +139,7 @@ static size_t event_index;
 static Uint32 start, play_delay;
 static const struct RouteEvent *play;
 static size_t rain_count, count;
+static int route_on_poll;
 
 static void start_route(void)
 {
@@ -216,17 +217,21 @@ void SDL_GL_SwapWindow(SDL_Window *window)
 int SDL_PollEvent(SDL_Event *event)
 {
     static int (*poll)(SDL_Event *);
-    static int route_on_poll;
     if (!poll) {
         poll = (int (*)(SDL_Event *))dlsym(RTLD_NEXT, "SDL_PollEvent");
         if (!poll)
             abort();
-        route_on_poll = getenv("RE3_PORTLAND_VULKAN") != NULL;
     }
-    if (route_on_poll) {
-        if (!play)
-            start_route();
+    if (route_on_poll)
         advance_route();
-    }
     return poll(event);
+}
+
+void RE3DiagnosticFrontendReady(void)
+{
+    if (!play && getenv("RE3_PORTLAND_VULKAN")) {
+        start_route();
+        route_on_poll = 1;
+        fputs("# route_anchor=frontend\n", stderr);
+    }
 }
