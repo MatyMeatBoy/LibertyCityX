@@ -139,7 +139,7 @@ def pack_pass(directory, all_materials):
                 offset += 28
             output.extend(data[offset:offset + 2 * index_count])
             offset += 2 * index_count
-    if vertices > 16384 or indices > 32768 or (all_materials and batches > 64):
+    if vertices > 16384 or indices > 32768 or batches > 4096:
         raise ValueError("road pass exceeds the current Vulkan probe buffers")
     return output, vertices, indices // 3
 

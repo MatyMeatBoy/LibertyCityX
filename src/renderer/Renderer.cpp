@@ -157,11 +157,13 @@ CRenderer::PreRender(void)
 }
 
 #if defined(RE3_VULKAN_ROAD_CAPTURE) && defined(LIBRW)
-static const char *roadCaptureDirectory = std::getenv("RE3_VK_ROAD_PASS");
+static const char *worldCaptureDirectory = std::getenv("RE3_VK_WORLD_PASS");
+static const char *roadCaptureDirectory = worldCaptureDirectory ? worldCaptureDirectory : std::getenv("RE3_VK_ROAD_PASS");
 static unsigned roadCaptureCount;
 static bool roadCaptureActive;
+static bool worldCaptureFinished;
 
-static void CaptureRoadMesh(CEntity *entity)
+static void CaptureRoadMesh(CEntity *entity, bool road)
 {
 	static const char *singlePath = std::getenv("RE3_VK_ROAD_CAPTURE");
 	const bool capturePass = roadCaptureDirectory && roadCaptureActive && roadCaptureCount < 32;
@@ -192,7 +194,7 @@ static void CaptureRoadMesh(CEntity *entity)
 			singlePath = nullptr;
 		return;
 	}
-	std::fprintf(file, "# re3 road model %d\n", entity->GetModelIndex());
+	std::fprintf(file, "# re3 %s model %d\n", road ? "road" : "building", entity->GetModelIndex());
 	rw::RawMatrix world;
 	rw::convMatrix(&world, atomic->getFrame()->getLTM());
 	const auto *camera = rw::engine->currentCamera;
@@ -269,7 +271,7 @@ CRenderer::RenderOneRoad(CEntity *e)
 #endif
 	{
 #if defined(RE3_VULKAN_ROAD_CAPTURE) && defined(LIBRW)
-		CaptureRoadMesh(e);
+		CaptureRoadMesh(e, true);
 #endif
 #ifdef EXTENDED_PIPELINES
 		CustomPipes::AttachGlossPipe(e->GetAtomic());
@@ -333,6 +335,10 @@ CRenderer::RenderOneNonRoad(CEntity *e)
 	}
 #endif
 
+#if defined(RE3_VULKAN_ROAD_CAPTURE) && defined(LIBRW)
+	if (worldCaptureDirectory && roadCaptureActive && e->IsBuilding())
+		CaptureRoadMesh(e, false);
+#endif
 	PUSH_RENDERGROUP(CModelInfo::GetModelInfo(e->GetModelIndex())->GetModelName());
 
 	resetLights = e->SetupLighting();
@@ -402,7 +408,7 @@ CRenderer::RenderRoads(void)
 	SetAmbientColours();
 
 #if defined(RE3_VULKAN_ROAD_CAPTURE) && defined(LIBRW)
-	roadCaptureActive = roadCaptureDirectory && roadCaptureCount == 0;
+	roadCaptureActive = roadCaptureDirectory && !worldCaptureFinished && roadCaptureCount == 0;
 #endif
 	for(i = 0; i < ms_nNoOfVisibleEntities; i++){
 		t = (CTreadable*)ms_aVisibleEntityPtrs[i];
@@ -442,6 +448,10 @@ CRenderer::RenderEverythingBarRoads(void)
 	BACKFACE_CULLING_ON;
 	gSortedVehiclesAndPeds.Clear();
 
+#if defined(RE3_VULKAN_ROAD_CAPTURE) && defined(LIBRW)
+	roadCaptureActive = worldCaptureDirectory && roadCaptureDirectory && !worldCaptureFinished &&
+	                    roadCaptureCount > 0;
+#endif
 	for(i = 0; i < ms_nNoOfVisibleEntities; i++){
 		e = ms_aVisibleEntityPtrs[i];
 
@@ -470,6 +480,11 @@ CRenderer::RenderEverythingBarRoads(void)
 		}else
 			RenderOneNonRoad(e);
 	}
+#if defined(RE3_VULKAN_ROAD_CAPTURE) && defined(LIBRW)
+	if (roadCaptureActive)
+		worldCaptureFinished = true;
+	roadCaptureActive = false;
+#endif
 	POP_RENDERGROUP();
 }
 

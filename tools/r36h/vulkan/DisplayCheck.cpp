@@ -167,7 +167,7 @@ bool CheckDisplay(const char *vertexSpv, const char *fragmentSpv, const std::vec
     const char *directory = std::getenv("RE3_VK_MATERIAL_TEXTURES");
     const char *single = std::getenv("RE3_VK_TEXTURE_RGBA");
     const char *map = std::getenv("RE3_VK_MATERIAL_MAP");
-    if (directory && (batches.empty() || batches.size() > 64 || checkDepth || single))
+    if (directory && (batches.empty() || (!map && batches.size() > 64) || checkDepth || single))
         return false;
     size_t sourceCount = directory ? batches.size() : 1;
     if (map) {
