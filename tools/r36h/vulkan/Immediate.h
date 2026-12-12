@@ -32,7 +32,7 @@ public:
               const std::vector<ImmediateTexture> &sources = {},
               bool spatial = false, const float *matrices = nullptr);
     void BeginFrame();
-    void BeginDraws();
+    void BeginDraws(VkCommandBuffer target);
     bool Upload(const ImmediateVertex *vertices, uint32_t vertexCount, const uint16_t *indices,
                 uint32_t indexCount, Range &range);
     bool Draw(const Range &range, size_t material = 0);
@@ -66,6 +66,7 @@ private:
     uint32_t usedVertices = 0;
     uint32_t usedIndices = 0;
     size_t boundMaterial = size_t(-1);
+    VkCommandBuffer drawCommands = VK_NULL_HANDLE;
 };
 
 } // namespace re3::vulkan

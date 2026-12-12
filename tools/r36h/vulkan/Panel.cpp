@@ -355,6 +355,17 @@ bool Panel::OpenCommands()
            Check(vkCreateFence(device, &fence, nullptr, &frameFence), "frame fence");
 }
 
+VkCommandBuffer Panel::AllocateSecondary()
+{
+    VkCommandBufferAllocateInfo info{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+    info.commandPool = pool;
+    info.level = VK_COMMAND_BUFFER_LEVEL_SECONDARY;
+    info.commandBufferCount = 1;
+    VkCommandBuffer secondary = VK_NULL_HANDLE;
+    return Check(vkAllocateCommandBuffers(device, &info, &secondary), "secondary command buffer")
+        ? secondary : VK_NULL_HANDLE;
+}
+
 bool Panel::BeginFrame()
 {
     if (!Check(vkWaitForFences(device, 1, &frameFence, VK_TRUE, UINT64_MAX), "frame fence wait"))

@@ -222,6 +222,30 @@ bool CheckDisplay(const char *vertexSpv, const char *fragmentSpv, const std::vec
             geometry.push_back(range);
         }
     }
+    VkCommandBuffer cachedDraws = VK_NULL_HANDLE;
+    if (!geometry.empty() && std::getenv("RE3_VK_CACHE_DRAWS")) {
+        cachedDraws = panel.AllocateSecondary();
+        const auto colorFormat = panel.Format();
+        VkCommandBufferInheritanceRenderingInfo rendering{VK_STRUCTURE_TYPE_COMMAND_BUFFER_INHERITANCE_RENDERING_INFO};
+        rendering.colorAttachmentCount = 1;
+        rendering.pColorAttachmentFormats = &colorFormat;
+        rendering.depthAttachmentFormat = panel.DepthFormat();
+        rendering.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+        VkCommandBufferInheritanceInfo inheritance{VK_STRUCTURE_TYPE_COMMAND_BUFFER_INHERITANCE_INFO};
+        inheritance.pNext = &rendering;
+        VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+        begin.flags = VK_COMMAND_BUFFER_USAGE_RENDER_PASS_CONTINUE_BIT |
+                      VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT;
+        begin.pInheritanceInfo = &inheritance;
+        if (!cachedDraws || vkBeginCommandBuffer(cachedDraws, &begin) != VK_SUCCESS)
+            return false;
+        immediate.BeginDraws(cachedDraws);
+        for (size_t i = 0; i < geometry.size(); ++i)
+            if (!immediate.Draw(geometry[i], directory ? materialSlots[i] : 0))
+                return false;
+        if (vkEndCommandBuffer(cachedDraws) != VK_SUCCESS)
+            return false;
+    }
 
     const auto extent = panel.Extent();
     VkOffset2D sample{int32_t(extent.width / 2), int32_t(extent.height / 2)};
@@ -254,6 +278,8 @@ bool CheckDisplay(const char *vertexSpv, const char *fragmentSpv, const std::vec
         depth.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
         depth.clearValue.depthStencil = {1.0f, 0};
         VkRenderingInfo rendering{VK_STRUCTURE_TYPE_RENDERING_INFO};
+        if (cachedDraws)
+            rendering.flags = VK_RENDERING_CONTENTS_SECONDARY_COMMAND_BUFFERS_BIT;
         rendering.renderArea.extent = extent;
         rendering.layerCount = 1;
         rendering.colorAttachmentCount = 1;
@@ -261,13 +287,15 @@ bool CheckDisplay(const char *vertexSpv, const char *fragmentSpv, const std::vec
         rendering.pDepthAttachment = &depth;
         drawTimer.Start(frame);
         vkCmdBeginRendering(panel.Commands(), &rendering);
-        if (vertexSpv)
-            immediate.BeginDraws();
+        if (vertexSpv && !cachedDraws)
+            immediate.BeginDraws(panel.Commands());
 
         const float x = float(extent.width - 96) * frame / (frameCount - 1);
         const float y = float(extent.height) / 2.0f - 48.0f;
         bool drew = true;
-        if (!geometry.empty()) {
+        if (cachedDraws) {
+            vkCmdExecuteCommands(panel.Commands(), 1, &cachedDraws);
+        } else if (!geometry.empty()) {
             for (size_t i = 0; i < geometry.size(); ++i)
                 drew = drew && immediate.Draw(geometry[i], directory ? materialSlots[i] : 0);
         } else if (vertexSpv) {
@@ -309,6 +337,8 @@ bool CheckDisplay(const char *vertexSpv, const char *fragmentSpv, const std::vec
                 rate, intervals[(95 * intervals.size() + 99) / 100 - 1],
                 intervals[(99 * intervals.size() + 99) / 100 - 1], intervals.back());
     drawTimer.Report();
+    if (cachedDraws)
+        std::puts("Vulkan draw commands were recorded once");
     if (!batches.empty())
         std::printf("Captured librw %s batches per frame: %zu\n",
                     replaySpatial ? "Im3D" : "Im2D", batches.size());

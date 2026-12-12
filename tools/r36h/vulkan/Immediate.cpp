@@ -389,13 +389,13 @@ void Immediate::BeginFrame()
     usedIndices = 0;
 }
 
-void Immediate::BeginDraws()
+void Immediate::BeginDraws(VkCommandBuffer target)
 {
-    const auto commands = panel.Commands();
+    drawCommands = target;
     const VkDeviceSize vertexOffset = 0;
-    vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
-    vkCmdBindVertexBuffers(commands, 0, 1, &buffer, &vertexOffset);
-    vkCmdBindIndexBuffer(commands, buffer, IndexStart, VK_INDEX_TYPE_UINT16);
+    vkCmdBindPipeline(target, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+    vkCmdBindVertexBuffers(target, 0, 1, &buffer, &vertexOffset);
+    vkCmdBindIndexBuffer(target, buffer, IndexStart, VK_INDEX_TYPE_UINT16);
     boundMaterial = size_t(-1);
 }
 
@@ -444,13 +444,12 @@ bool Immediate::Draw(const Range &range, size_t material)
 {
     if (material >= textures.size())
         return false;
-    const auto commands = panel.Commands();
     if (boundMaterial != material) {
-        vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1,
+        vkCmdBindDescriptorSets(drawCommands, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1,
                                 &textures[material].set, 0, nullptr);
         boundMaterial = material;
     }
-    vkCmdDrawIndexed(commands, range.indexCount, 1,
+    vkCmdDrawIndexed(drawCommands, range.indexCount, 1,
                      uint32_t((range.indexOffset - IndexStart) / sizeof(uint16_t)),
                      int32_t(range.vertexOffset / sizeof(ImmediateVertex)), 0);
     return true;
