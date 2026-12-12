@@ -10,6 +10,7 @@
 #include <cstring>
 #include <cmath>
 #include <fstream>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -164,6 +165,24 @@ bool LoadCameraTrack(const char *path, std::vector<std::array<float, 32>> &track
     return track.size() >= 2;
 }
 
+bool LoadVehicleTrack(const char *path, std::vector<std::array<float, 16>> &track, uint32_t &model)
+{
+    std::ifstream file(path, std::ios::binary);
+    char header[8];
+    if (!file.read(header, sizeof(header)) || std::memcmp(header, "RE3VEHM\1", sizeof(header)) != 0 ||
+        !file.read(reinterpret_cast<char *>(&model), sizeof(model)))
+        return false;
+    while (file.peek() != std::char_traits<char>::eof()) {
+        if (track.size() == 130)
+            return false;
+        auto &pose = track.emplace_back();
+        if (!file.read(reinterpret_cast<char *>(pose.data()), sizeof(pose)) ||
+            !std::all_of(pose.begin(), pose.end(), [](float value) { return std::isfinite(value); }))
+            return false;
+    }
+    return track.size() >= 2;
+}
+
 bool CheckDisplay(const char *vertexSpv, const char *fragmentSpv, const std::vector<Batch> &batches,
                   const float *camera)
 {
@@ -180,6 +199,34 @@ bool CheckDisplay(const char *vertexSpv, const char *fragmentSpv, const std::vec
         if (!camera || !LoadCameraTrack(path, cameraTrack)) {
             std::fputs("A camera track requires an Im3D scene and at least two complete samples\n", stderr);
             return false;
+        }
+    }
+    const char *vehicleMesh = std::getenv("RE3_VK_VEHICLE_MESH");
+    const char *vehicleMotion = std::getenv("RE3_VK_VEHICLE_TRACK");
+    std::unique_ptr<re3::vulkan::Immediate> vehicle;
+    std::vector<re3::vulkan::Immediate::Range> vehicleGeometry;
+    std::vector<std::array<float, 16>> vehicleTrack;
+    uint32_t vehicleModel = 0;
+    float vehicleCamera[48]{};
+    if (vehicleMesh || vehicleMotion) {
+        std::vector<Batch> parts;
+        bool hasCamera = false;
+        if (!camera || !vehicleMesh || !vehicleMotion ||
+            !LoadCapture(vehicleMesh, parts, vehicleCamera, hasCamera) || !hasCamera ||
+            !LoadVehicleTrack(vehicleMotion, vehicleTrack, vehicleModel)) {
+            std::fputs("Vehicle replay requires a scene, Im3D meshes and a complete motion track\n", stderr);
+            return false;
+        }
+        camera = vehicleCamera;
+        vehicle = std::make_unique<re3::vulkan::Immediate>(panel);
+        if (!vehicle->Open(vertexSpv, fragmentSpv, true, {}, true, camera))
+            return false;
+        for (const auto &part : parts) {
+            re3::vulkan::Immediate::Range range{};
+            if (!vehicle->Upload(part.vertices.data(), uint32_t(part.vertices.size()),
+                                 part.indices.data(), uint32_t(part.indices.size()), range))
+                return false;
+            vehicleGeometry.push_back(range);
         }
     }
     constexpr uint8_t texels[] = {
@@ -248,7 +295,7 @@ bool CheckDisplay(const char *vertexSpv, const char *fragmentSpv, const std::vec
         }
     }
     VkCommandBuffer cachedDraws = VK_NULL_HANDLE;
-    if (!geometry.empty() && std::getenv("RE3_VK_CACHE_DRAWS")) {
+    if (!vehicle && !geometry.empty() && std::getenv("RE3_VK_CACHE_DRAWS")) {
         cachedDraws = panel.AllocateSecondary();
         const auto colorFormat = panel.Format();
         VkCommandBufferInheritanceRenderingInfo rendering{VK_STRUCTURE_TYPE_COMMAND_BUFFER_INHERITANCE_RENDERING_INFO};
@@ -294,6 +341,11 @@ bool CheckDisplay(const char *vertexSpv, const char *fragmentSpv, const std::vec
         // The preceding submission has retired, including any secondary command buffer.
         if (!cameraTrack.empty())
             immediate.SetCamera(cameraTrack[frame % cameraTrack.size()].data());
+        if (vehicle) {
+            if (!cameraTrack.empty())
+                vehicle->SetCamera(cameraTrack[frame % cameraTrack.size()].data());
+            vehicle->SetWorld(vehicleTrack[frame % vehicleTrack.size()].data());
+        }
         VkRenderingAttachmentInfo color{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
         color.imageView = panel.ColorView();
         color.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
@@ -347,6 +399,11 @@ bool CheckDisplay(const char *vertexSpv, const char *fragmentSpv, const std::vec
             rect.layerCount = 1;
             vkCmdClearAttachments(panel.Commands(), 1, &bar, 1, &rect);
         }
+        if (vehicle) {
+            vehicle->BeginDraws(panel.Commands());
+            for (const auto &range : vehicleGeometry)
+                drew = drew && vehicle->Draw(range);
+        }
         vkCmdEndRendering(panel.Commands());
         drawTimer.Finish();
         recordTicks[frame] = SDL_GetPerformanceCounter() - recordBegin;
@@ -379,6 +436,9 @@ bool CheckDisplay(const char *vertexSpv, const char *fragmentSpv, const std::vec
         std::puts("Vulkan draw commands were recorded once");
     if (!cameraTrack.empty())
         std::printf("Applied a track of %zu captured game camera samples\n", cameraTrack.size());
+    if (vehicle)
+        std::printf("Vehicle %u: %zu mesh parts and %zu captured poses\n",
+                    vehicleModel, vehicleGeometry.size(), vehicleTrack.size());
     if (!batches.empty())
         std::printf("Captured librw %s batches per frame: %zu\n",
                     replaySpatial ? "Im3D" : "Im2D", batches.size());
