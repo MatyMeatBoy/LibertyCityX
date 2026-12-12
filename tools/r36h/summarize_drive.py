@@ -98,6 +98,14 @@ def summarize(initial, window, cap, require_impact):
     cadence = presentation_returns((initial, *window))
     if cadence is not None:
         report["presentation_returns"] = cadence
+    if "collision_steps" in final:
+        steps = [int(row["collision_steps"]) for row in window]
+        report["collision_solver"] = {
+            "frames_sampled": sum(step > 0 for step in steps),
+            "max_planned_steps_per_frame": max(steps),
+            "checks": sum(int(row["collision_checks"]) for row in window),
+            "early_and_final_rollbacks": sum(int(row["collision_rollbacks"]) for row in window),
+        }
     return report
 
 

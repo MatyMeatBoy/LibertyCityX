@@ -52,6 +52,8 @@ La edición final de R36H/R36S debe arrancar desde Ports con Vulkan activo. Mant
 
 La traza de motor v3 registra el instante de retorno de la presentación. `summarize_core.py` informa esa cadencia por separado de la duración de cada llamada y de los pasos de simulación. Para verificar cuadros mostrados en pantalla, cotejarla con el backend, el modo activo y la evidencia de presentación del dispositivo.
 
+La traza v4 añade los subpasos planificados, las comprobaciones ejecutadas y las restauraciones de posición del vehículo del jugador. El informe del recorrido usa estos contadores para distinguir un impacto de los cuadros en los que el motor decidió retroceder el movimiento.
+
 ## Auditoría del reloj de juego
 
 | Contrato | Ruta observada | Prueba a igualdad de tiempo e input |

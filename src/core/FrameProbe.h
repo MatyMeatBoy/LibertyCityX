@@ -27,6 +27,7 @@ public:
 	void EndAudio();
 	void BeginPresent();
 	void EndPresent();
+	static void RecordPlayerCollision(int planned, int tested, bool rolledBack);
 
 private:
 	static thread_local FrameProbe *current;
@@ -44,5 +45,8 @@ private:
 	int32 streamPending = 0;
 	uint64 renderListNs = 0;
 	uint64 sceneDrawNs = 0;
+	uint32 collisionSteps = 0;
+	uint32 collisionChecks = 0;
+	uint32 collisionRollbacks = 0;
 };
 #endif

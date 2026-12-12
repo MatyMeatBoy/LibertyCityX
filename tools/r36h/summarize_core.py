@@ -11,7 +11,7 @@ from pathlib import Path
 
 def read_trace(path):
     lines = path.read_text(encoding="ascii").splitlines()
-    if len(lines) < 4 or lines[0] not in {f"# re3 frame trace v{version}" for version in (1, 2, 3)}:
+    if len(lines) < 4 or lines[0] not in {f"# re3 frame trace v{version}" for version in (1, 2, 3, 4)}:
         raise ValueError("invalid frame trace header")
     footer = re.fullmatch(r"# samples=(\d+) rejected=(\d+) cap=(\d+)", lines[-1])
     if not footer or int(footer[1]) != len(lines) - 3 or int(footer[2]) != 0:
@@ -21,8 +21,10 @@ def read_trace(path):
     fields = set(reader.fieldnames or [])
     if not lines[0].endswith("v1") and not stream_fields <= fields:
         raise ValueError("required streaming fields are missing from the frame trace")
-    if lines[0].endswith("v3") and "present_end_ns" not in fields:
-        raise ValueError("presentation timestamp is missing from a v3 frame trace")
+    if lines[0].endswith(("v3", "v4")) and "present_end_ns" not in fields:
+        raise ValueError("required presentation timestamp is missing from the frame trace")
+    if lines[0].endswith("v4") and not {"collision_steps", "collision_checks", "collision_rollbacks"} <= fields:
+        raise ValueError("required collision fields are missing from the frame trace")
     rows = list(reader)
     for previous, current in zip(rows, rows[1:]):
         if int(previous["end_ns"]) > int(current["begin_ns"]):

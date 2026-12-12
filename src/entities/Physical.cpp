@@ -17,6 +17,7 @@
 #include "Automobile.h"
 #include "Physical.h"
 #include "Bike.h"
+#include "FrameProbe.h"
 
 CPhysical::CPhysical(void)
 {
@@ -1888,6 +1889,9 @@ CPhysical::ProcessCollision(void)
 	int8 n = 1;	// The number of steps we divide the time step into
 	float step = 0.0f;	// divided time step
 	float distSq = m_vecMoveSpeed.MagnitudeSqr() * sq(CTimer::GetTimeStep());
+#ifdef __linux__
+	const bool traceCollision = GetStatus() == STATUS_PLAYER && IsVehicle();
+#endif
 
 	if(IsPed() && (distSq >= sq(0.2f) || ped->IsPlayer())){
 		if(ped->IsPlayer())
@@ -1947,6 +1951,10 @@ CPhysical::ProcessCollision(void)
 				savedMatrix.GetPosition().z = GetPosition().z;
 			GetMatrix() = savedMatrix;
 			CTimer::SetTimeStep(savedTimeStep);
+#ifdef __linux__
+			if (traceCollision)
+				FrameProbe::RecordPlayerCollision(n, i, true);
+#endif
 			return;
 		}
 		if(IsPed() && m_vecMoveSpeed.z == 0.0f &&
@@ -1989,8 +1997,16 @@ CPhysical::ProcessCollision(void)
 			((CVehicle*)this)->bVehicleColProcessed = true;
 		if(CheckCollision()){
 			GetMatrix() = savedMatrix;
+#ifdef __linux__
+			if (traceCollision)
+				FrameProbe::RecordPlayerCollision(n, i, true);
+#endif
 			return;
 		}
+#ifdef __linux__
+		if (traceCollision)
+			FrameProbe::RecordPlayerCollision(n, i, false);
+#endif
 	}
 	bHitByTrain = false;
 	m_fDistanceTravelled = (GetPosition() - savedMatrix.GetPosition()).Magnitude();
