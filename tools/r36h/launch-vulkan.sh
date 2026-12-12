@@ -86,6 +86,7 @@ fi
 cd -- "$game_dir" || exit 1
 export SDL_VIDEODRIVER=kmsdrm SDL_GAMECONTROLLERCONFIG="${sdl_controllerconfig:-}"
 export RE3_NATIVE_VULKAN_GAME=1 RE3_VK_SDL_SURFACE=0 RE3_VK_SHADER_DIR="$shaders"
+export RE3_VK_WORLD_PIPELINES="${RE3_VK_WORLD_PIPELINES:-$app_dir/vulkan-pipelines.txt}"
 export LD_LIBRARY_PATH="$app_dir/libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 if [[ -r /usr/share/vulkan/icd.d/mali.json ]]; then
     export VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/mali.json
