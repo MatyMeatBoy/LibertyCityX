@@ -91,10 +91,14 @@ fi
 
 snapshot_display()
 {
-    for state in /sys/kernel/debug/dri/*/state; do
-        [ -r "$state" ] || continue
-        awk '/^crtc\[|^connector\[|^[[:space:]]*(active=|enable=|crtc=|mode:)/' "$state"
-    done
+    # USBdiag runs the game as the console user, but DRM state may be root-only.
+    set -- /sys/kernel/debug/dri/*/state
+    if [ -r "$1" ]; then
+        cat "$@"
+    else
+        sudo -n sh -c 'cat /sys/kernel/debug/dri/*/state'
+    fi 2>/dev/null | awk '/^crtc\[|^connector\[|^[[:space:]]*(active=|enable=|crtc=|mode:)/'
+    dmesg 2>/dev/null | awk '/Update mode to / { last = $0 } END { if (last != "") print last }'
 }
 
 snapshot_display > "$result/panel-before.txt"
