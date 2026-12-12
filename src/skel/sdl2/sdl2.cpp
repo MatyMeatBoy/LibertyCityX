@@ -1221,6 +1221,10 @@ void inputEventHandler() {
 
     if (SDL_PollEvent(&event)) {
 		switch (event.type) {
+		case SDL_QUIT:
+			RsEventHandler(rsQUITAPP, nil);
+			break;
+
 		case SDL_KEYDOWN:	/* fall-through */
 		case SDL_KEYUP:
 			keypressCB(event.key.keysym.sym, event.type, 0);
