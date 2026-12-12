@@ -147,3 +147,10 @@ RE3_REFERENCE_ROUTE=drive sh tools/r36h/run-reference.sh \
 Ejecutar desde el turno de medición de USBdiag, con el entorno de vídeo, audio y mando que corresponda al lanzador. El script conserva la selección de binario por `glxinfo`; la entrada automatizada requiere el resultado SDL2. Guarda los hashes de entrada, las trazas GL y de swap, el log del juego y dos lecturas del estado DRM si el sistema las expone. Usar la corrida de apertura para comprobar el tramo alcanzado antes de comparar tasas. Para reproducir condiciones de caché, conservar el mismo criterio de perfil y fase en ambas variantes.
 
 En una pasada de inspección, `RE3_REFERENCE_CAPTURE=1` guarda `route.ppm` justo antes de presentar el primer cuadro a partir de los 24 s. La imagen de hasta 320 × 240 cabe en una recuperación por serie. Sirve para comprobar qué escena alcanzó el paquete original, cuyo binario carece de la traza interna de juego. El archivo `backend.txt` identifica las pasadas con captura. Para medir cadencia se repite el recorrido con la captura desactivada, ya que leer el framebuffer introduce una espera.
+
+Después de comprobar la escena, `--drive-log` deriva la ventana entre el primer acelerón y la liberación del freno a partir de sus marcas monotónicas en `game.log`. Usar el refresco que quedó registrado durante la ejecución.
+
+```sh
+python3 tools/r36h/summarize_swap.py /ruta/privada/swap.csv \
+  --drive-log /ruta/privada/game.log --refresh-hz 59.936
+```

@@ -83,23 +83,46 @@ def summarize(samples, start_ns, end_ns, refresh_hz):
     }
 
 
+def driving_window(log_path, origin_ns):
+    marks = {}
+    pattern = re.compile(r"# route_event=\d+ target_ms=(22000|28000) monotonic_ns=(\d+)")
+    for line in log_path.read_text(encoding="utf-8", errors="replace").splitlines():
+        match = pattern.fullmatch(line)
+        if match:
+            target = int(match[1])
+            if target in marks:
+                raise ValueError("duplicate driving marker, expected one run per log")
+            marks[target] = int(match[2]) - origin_ns
+    if len(marks) != 2 or not 0 <= marks[22000] < marks[28000]:
+        raise ValueError("missing or invalid accelerator and brake-release markers")
+    return marks[22000], marks[28000]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("trace", type=Path)
-    parser.add_argument("--start", type=float, required=True, help="seconds since launch")
-    parser.add_argument("--end", type=float, required=True, help="seconds since launch")
+    parser.add_argument("--start", type=float, help="seconds since probe load")
+    parser.add_argument("--end", type=float, help="seconds since probe load")
+    parser.add_argument("--drive-log", type=Path, help="derive the driving window from route markers")
     parser.add_argument("--refresh-hz", type=float, required=True)
     args = parser.parse_args()
-    if not all(map(math.isfinite, (args.start, args.end, args.refresh_hz))):
-        parser.error("window and refresh must be finite")
-    if not (0 <= args.start < args.end and args.refresh_hz > 0):
-        parser.error("expected 0 <= start < end and positive refresh")
+    if not math.isfinite(args.refresh_hz) or args.refresh_hz <= 0:
+        parser.error("refresh must be finite and positive")
+    if args.drive_log:
+        if args.start is not None or args.end is not None:
+            parser.error("choose --drive-log or --start and --end")
+    elif args.start is None or args.end is None or not (
+        0 <= args.start < args.end and math.isfinite(args.end)
+    ):
+        parser.error("expected finite 0 <= start < end")
     try:
         origin_ns, samples = read_trace(args.trace)
-        report = summarize(
-            samples, round(args.start * NS_PER_SECOND),
-            round(args.end * NS_PER_SECOND), args.refresh_hz,
-        )
+        if args.drive_log:
+            start_ns, end_ns = driving_window(args.drive_log, origin_ns)
+        else:
+            start_ns = round(args.start * NS_PER_SECOND)
+            end_ns = round(args.end * NS_PER_SECOND)
+        report = summarize(samples, start_ns, end_ns, args.refresh_hz)
         print(json.dumps({"monotonic_origin_ns": origin_ns, **report}, indent=2))
     except (OSError, ValueError, csv.Error) as error:
         parser.error(str(error))
