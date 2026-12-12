@@ -578,17 +578,28 @@ LoadSplash(const char *name)
 	if(tex == nil){
 		CFileMgr::SetDir("TXD\\");
 		sprintf(filename, "%s.txd", name);
+		_rwD3D8TexDictionaryEnableRasterFormatConversion(true);
+		RwStream *stream = RwStreamOpen(rwSTREAMFILENAME, rwSTREAMREAD, filename);
+		if(stream == nil){
+			CFileMgr::SetDir("");
+			return &splash;
+		}
+
 		if(splash.m_pTexture)
 			splash.Delete();
 		if(txd)
 			CTxdStore::RemoveTxd(splashTxdId);
-		CTxdStore::LoadTxd(splashTxdId, filename);
+		const bool loaded = CTxdStore::LoadTxd(splashTxdId, stream);
+		RwStreamClose(stream, nil);
+		CFileMgr::SetDir("");
+		if(!loaded)
+			return &splash;
+
 		CTxdStore::AddRef(splashTxdId);
 		CTxdStore::PushCurrentTxd();
 		CTxdStore::SetCurrentTxd(splashTxdId);
 		splash.SetTexture(name);
 		CTxdStore::PopCurrentTxd();
-		CFileMgr::SetDir("");
 	}
 
 	return &splash;
