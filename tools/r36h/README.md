@@ -171,6 +171,8 @@ Para probar una compilación con arranque jugable en Vulkan, ejecutar el perfil 
 
 En PC, `RE3_VK_SDL_SURFACE=1` permite ejecutar el mismo perfil bajo X11. El informe exige la línea de Vulkan sobre la superficie SDL. Esta modalidad sirve para verificar el arranque, los recursos y el recorrido antes de medir el panel físico.
 
+Para comparar la precarga de pipelines, ejecutar dos pasadas con `RE3_VK_WORLD_PIPELINES=/ruta/privada/pipelines.txt`. La primera debe empezar con un archivo ausente y terminar normalmente para registrar los estados usados. Reutilizar ese archivo y el mismo ejecutable en la segunda. Conservar por separado el tiempo de arranque y la cadencia durante el recorrido.
+
 ```sh
 RE3_REFERENCE_ROUTE=drive sh tools/r36h/run-reference.sh \
   /roms/ports-datos/gta3-referencia /ruta/sondas /tmp/gta3-base-01

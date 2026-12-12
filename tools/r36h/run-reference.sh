@@ -19,6 +19,10 @@ if [ "$vulkan" = 1 ]; then
     : "${RE3_VK_SHADER_DIR:?Provide the compiled Vulkan shaders}"
     RE3_VK_SHADER_DIR=$(realpath -e "$RE3_VK_SHADER_DIR")
     export RE3_VK_SHADER_DIR
+    if [ -n "${RE3_VK_WORLD_PIPELINES:-}" ]; then
+        RE3_VK_WORLD_PIPELINES=$(realpath -m "$RE3_VK_WORLD_PIPELINES")
+        export RE3_VK_WORLD_PIPELINES
+    fi
     if [ -n "${RE3_GPU_TRACE:-}" ] || [ "${RE3_REFERENCE_CAPTURE:-0}" = 1 ]; then
         printf '%s\n' 'The GL timer and GL screen capture require a reference GL run.' >&2
         exit 2
