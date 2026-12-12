@@ -12,6 +12,9 @@
 namespace re3::vulkan {
 namespace {
 
+// KMS can advertise the 59.94 Hz panel timing to Vulkan rounded to 60 Hz.
+constexpr uint32_t DisplayRefreshToleranceMilliHz = 500;
+
 bool Check(VkResult result, const char *operation)
 {
     if (result == VK_SUCCESS)
@@ -216,7 +219,7 @@ bool Panel::OpenDisplay(VkExtent2D requestedExtent, uint32_t refreshMilliHz)
                     bestGap = gap;
                 }
             }
-            if (!best)
+            if (!best || bestGap > DisplayRefreshToleranceMilliHz)
                 continue;
 
             // The R36H primary plane is free or attached to this display and advertises opaque alpha only.
@@ -231,7 +234,7 @@ bool Panel::OpenDisplay(VkExtent2D requestedExtent, uint32_t refreshMilliHz)
                     continue;
                 VkDisplayPlaneCapabilitiesKHR caps{};
                 if (vkGetDisplayPlaneCapabilitiesKHR(gpu, best->displayMode, index, &caps) != VK_SUCCESS ||
-                    caps.supportedAlpha != VK_DISPLAY_PLANE_ALPHA_OPAQUE_BIT_KHR)
+                    !(caps.supportedAlpha & VK_DISPLAY_PLANE_ALPHA_OPAQUE_BIT_KHR))
                     continue;
                 VkDisplaySurfaceCreateInfoKHR info{VK_STRUCTURE_TYPE_DISPLAY_SURFACE_CREATE_INFO_KHR};
                 info.displayMode = best->displayMode;
@@ -255,7 +258,9 @@ bool Panel::OpenDisplay(VkExtent2D requestedExtent, uint32_t refreshMilliHz)
             }
         }
     }
-    std::fputs("No Vulkan display plane matched the requested panel mode\n", stderr);
+    std::fprintf(stderr, "No Vulkan display plane matched %ux%u at %.3f Hz (tolerance %.3f Hz)\n",
+                 requestedExtent.width, requestedExtent.height, refreshMilliHz / 1000.0,
+                 DisplayRefreshToleranceMilliHz / 1000.0);
     return false;
 }
 
@@ -427,7 +432,6 @@ bool Panel::BeginFrame()
         return false;
     const auto result = vkAcquireNextImageKHR(device, swapchain, UINT64_MAX, acquired, VK_NULL_HANDLE, &imageIndex);
     if ((result != VK_SUBOPTIMAL_KHR && !Check(result, "vkAcquireNextImageKHR")) ||
-        !Check(vkResetFences(device, 1, &frameFence), "frame fence reset") ||
         !Check(vkResetCommandBuffer(commands, 0), "command buffer reset"))
         return false;
     VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
@@ -490,7 +494,8 @@ bool Panel::Present()
     submit.pCommandBuffers = &commands;
     submit.signalSemaphoreCount = 1;
     submit.pSignalSemaphores = &rendered[imageIndex];
-    if (!Check(vkQueueSubmit(queue, 1, &submit, frameFence), "vkQueueSubmit"))
+    if (!Check(vkResetFences(device, 1, &frameFence), "frame fence reset") ||
+        !Check(vkQueueSubmit(queue, 1, &submit, frameFence), "vkQueueSubmit"))
         return false;
     VkPresentInfoKHR present{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
     present.waitSemaphoreCount = 1;
