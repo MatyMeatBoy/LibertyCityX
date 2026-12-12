@@ -44,11 +44,27 @@ public:
     bool Append(const Uniforms &uniforms, uint32_t &dynamicOffset)
     {
         static_assert(std::is_trivially_copyable<Uniforms>::value, "uniforms must be a plain std140 record");
-        if (!mapped || sizeof(uniforms) > range || next + step > bufferSize)
+        auto *destination = Reserve(sizeof(uniforms), dynamicOffset);
+        if (!destination)
             return false;
-        dynamicOffset = uint32_t(next);
-        std::memcpy(static_cast<char *>(mapped) + next, &uniforms, sizeof(uniforms));
-        next += step;
+        std::memcpy(destination, &uniforms, sizeof(uniforms));
+        return true;
+    }
+
+    // The shader record appends fields to its common std140 prefix. Write
+    // that prefix directly without copying it into another CPU-side record.
+    template <typename Prefix, typename Record>
+    bool AppendWithPrefix(const Prefix &prefix, const Record &record, uint32_t &dynamicOffset)
+    {
+        static_assert(std::is_trivially_copyable<Prefix>::value && std::is_trivially_copyable<Record>::value,
+                      "uniforms must be plain std140 records");
+        static_assert(sizeof(Record) > sizeof(Prefix), "record must append fields to the prefix");
+        auto *destination = Reserve(sizeof(record), dynamicOffset);
+        if (!destination)
+            return false;
+        std::memcpy(destination, &prefix, sizeof(prefix));
+        std::memcpy(destination + sizeof(prefix), reinterpret_cast<const char *>(&record) + sizeof(prefix),
+                    sizeof(record) - sizeof(prefix));
         return true;
     }
 
@@ -56,6 +72,16 @@ public:
     void Reset() { next = 0; }
 
 private:
+    char *Reserve(VkDeviceSize bytes, uint32_t &dynamicOffset)
+    {
+        if (!mapped || bytes > range || next + step > bufferSize)
+            return nullptr;
+        dynamicOffset = uint32_t(next);
+        auto *destination = static_cast<char *>(mapped) + next;
+        next += step;
+        return destination;
+    }
+
     VkResult Allocate(VkPhysicalDevice physical)
     {
         VkBufferCreateInfo info{};
