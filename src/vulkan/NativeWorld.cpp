@@ -727,6 +727,16 @@ void NativeWorld::Draw(rw::Atomic &atomic)
     const auto gsRef = rw::GetRenderState(rw::GSALPHATESTREF) / 255.0f;
     const auto commands = panel.Commands();
     SetRenderViewport(commands, inverted);
+    // Between this atomic's draws no other renderer records bindings. Meshes
+    // of the same geometry usually share both vertex input and pipeline.
+    VkDeviceSize boundVertices = VK_WHOLE_SIZE;
+    VkPipeline boundPipeline = VK_NULL_HANDLE;
+    const auto bindVertices = [&](VkDeviceSize offset) {
+        if (boundVertices != offset) {
+            vkCmdBindVertexBuffers(commands, 0, 1, &meshBuffer, &offset);
+            boundVertices = offset;
+        }
+    };
     std::optional<LightmappedWorldUniforms> lightmapData;
     if (shader == LightmappedWorld)
         lightmapData.emplace();
@@ -791,7 +801,7 @@ void NativeWorld::Draw(rw::Atomic &atomic)
         const auto set = Descriptor(base, effect, skinned);
         if (!set)
             continue;
-        vkCmdBindVertexBuffers(commands, 0, 1, &meshBuffer, &mesh.vertexOffset);
+        bindVertices(mesh.vertexOffset);
         vkCmdBindIndexBuffer(commands, meshBuffer, mesh.indexOffset, VK_INDEX_TYPE_UINT16);
         if (skinned) {
             auto &skinData = skinnedData->skinned;
@@ -828,7 +838,10 @@ void NativeWorld::Draw(rw::Atomic &atomic)
             }
             if (!allocated)
                 continue;
-            vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+            if (boundPipeline != pipeline) {
+                vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+                boundPipeline = pipeline;
+            }
             vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &set, 1, &offset);
             vkCmdDrawIndexed(commands, mesh.count, 1, 0, 0, 0);
             ++stats.meshDraws;
@@ -865,7 +878,7 @@ void NativeWorld::Draw(rw::Atomic &atomic)
             const auto set = Descriptor(base, envmap, false);
             if (!set)
                 continue;
-            vkCmdBindVertexBuffers(commands, 0, 1, &meshBuffer, &mesh.vertexOffset);
+            bindVertices(mesh.vertexOffset);
             vkCmdBindIndexBuffer(commands, meshBuffer, mesh.indexOffset, VK_INDEX_TYPE_UINT16);
             vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &set, 1, &offset);
             vkCmdDrawIndexed(commands, mesh.count, 1, 0, 0, 0);
