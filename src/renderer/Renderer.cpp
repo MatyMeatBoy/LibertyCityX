@@ -192,6 +192,19 @@ static void CaptureRoadMesh(CEntity *entity)
 		std::fputc('\n', file);
 	}
 	const auto *uv = geometry->numTexCoordSets > 0 ? geometry->texCoords[0] : nullptr;
+	for (int i = 0; i < geometry->matList.numMaterials; ++i) {
+		const auto *material = geometry->matList.materials[i];
+		if (!material)
+			continue;
+		const auto *texture = material->texture;
+		const auto *raster = texture ? texture->raster : nullptr;
+		const auto &color = material->color;
+		std::fprintf(file, "# re3 material %d %u %u %u %u %u %d %d %.32s\n", i,
+		             unsigned(color.red), unsigned(color.green), unsigned(color.blue), unsigned(color.alpha),
+		             texture ? unsigned(texture->filterAddressing) : 0,
+		             raster ? raster->width : 0, raster ? raster->height : 0,
+		             texture ? texture->name : "-");
+	}
 	for (int i = 0; i < geometry->numVertices; ++i) {
 		const auto &v = vertices[i];
 		const auto color = geometry->colors ? geometry->colors[i] : rw::makeRGBA(255, 255, 255, 255);

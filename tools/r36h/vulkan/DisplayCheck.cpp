@@ -69,8 +69,27 @@ bool CheckDisplay(const char *vertexSpv, const char *fragmentSpv, const std::vec
         255, 255, 255, 255, 0, 255, 0, 255,
         0, 255, 0, 255, 0, 255, 0, 255,
     };
+    std::vector<uint8_t> texture;
+    VkExtent2D textureExtent{2, 2};
+    if (const char *path = std::getenv("RE3_VK_TEXTURE_RGBA")) {
+        std::ifstream file(path, std::ios::binary);
+        uint32_t size[2]{};
+        if (!file.read(reinterpret_cast<char *>(size), sizeof(size)) ||
+            !size[0] || !size[1] || uint64_t(size[0]) * size[1] > 128 * 1024) {
+            std::fputs("Invalid RGBA texture dimensions\n", stderr);
+            return false;
+        }
+        textureExtent = {size[0], size[1]};
+        texture.resize(size_t(size[0]) * size[1] * 4);
+        if (!file.read(reinterpret_cast<char *>(texture.data()), texture.size()) ||
+            file.peek() != std::char_traits<char>::eof()) {
+            std::fputs("Invalid RGBA texture data length\n", stderr);
+            return false;
+        }
+    }
+    const auto *pixels = texture.empty() ? (checkTexture ? texels : nullptr) : texture.data();
     if (vertexSpv && !immediate.Open(vertexSpv, fragmentSpv, checkDepth || replaySpatial,
-                                    checkTexture ? texels : nullptr, {2, 2}, replaySpatial, camera))
+                                    pixels, textureExtent, replaySpatial, camera, !texture.empty()))
         return false;
     auto farBatches = checkDepth ? batches : std::vector<Batch>{};
     for (auto &batch : farBatches)

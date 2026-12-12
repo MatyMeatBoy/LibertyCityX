@@ -86,12 +86,13 @@ Immediate::~Immediate()
 }
 
 bool Immediate::Open(const char *vertexSpv, const char *fragmentSpv, bool depthTest,
-                     const uint8_t *rgba, VkExtent2D textureExtent, bool spatial, const float *matrices)
+                     const uint8_t *rgba, VkExtent2D textureExtent, bool spatial, const float *matrices,
+                     bool linearRepeat)
 {
     constexpr uint8_t white[] = {255, 255, 255, 255};
     if (!rgba)
         textureExtent = {1, 1};
-    return CreateBuffers() && CreateTexture(rgba ? rgba : white, textureExtent) &&
+    return CreateBuffers() && CreateTexture(rgba ? rgba : white, textureExtent, linearRepeat) &&
            CreateDescriptors(spatial, matrices) && CreatePipeline(vertexSpv, fragmentSpv, depthTest, spatial);
 }
 
@@ -125,7 +126,7 @@ bool Immediate::CreateBuffers()
     return false;
 }
 
-bool Immediate::CreateTexture(const uint8_t *rgba, VkExtent2D extent)
+bool Immediate::CreateTexture(const uint8_t *rgba, VkExtent2D extent, bool linearRepeat)
 {
     const VkDeviceSize pixels = VkDeviceSize(extent.width) * extent.height;
     if (!pixels || pixels > SampleStart / 4) {
@@ -169,8 +170,9 @@ bool Immediate::CreateTexture(const uint8_t *rgba, VkExtent2D extent)
     view.format = image.format;
     view.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
     VkSamplerCreateInfo sampling{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
-    sampling.minFilter = sampling.magFilter = VK_FILTER_NEAREST;
-    sampling.addressModeU = sampling.addressModeV = sampling.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    sampling.minFilter = sampling.magFilter = linearRepeat ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
+    sampling.addressModeU = sampling.addressModeV = sampling.addressModeW =
+        linearRepeat ? VK_SAMPLER_ADDRESS_MODE_REPEAT : VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
     if (!Check(vkCreateImageView(device, &view, nullptr, &textureView), "RGBA texture view") ||
         !Check(vkCreateSampler(device, &sampling, nullptr, &sampler), "RGBA texture sampler"))
         return false;

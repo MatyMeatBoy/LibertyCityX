@@ -7,11 +7,14 @@ import struct
 from pathlib import Path
 
 
-def pack(source, camera=False):
+def pack(source, camera=False, material=None):
     positions, uv, triangles = [], [], []
     matrices = []
+    current_material = None
     for line in source.read_text(encoding="ascii").splitlines():
         fields = line.split()
+        if fields and fields[0] == "usemtl":
+            current_material = fields[1]
         if fields[:3] == ["#", "re3", "matrix"]:
             values = tuple(map(float, fields[3:]))
             if len(values) != 16 or not all(map(math.isfinite, values)):
@@ -28,6 +31,8 @@ def pack(source, camera=False):
             u, v = map(float, values)
             uv.append((u, v))
         else:
+            if material is not None and current_material != f"material_{material}":
+                continue
             face = [int(value.split("/")[0]) - 1 for value in values]
             if len(face) != 3:
                 raise ValueError("expected triangular faces")
@@ -64,8 +69,9 @@ def main():
     parser.add_argument("source", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--camera", action="store_true")
+    parser.add_argument("--material", type=int)
     args = parser.parse_args()
-    data, vertices, faces = pack(args.source, args.camera)
+    data, vertices, faces = pack(args.source, args.camera, args.material)
     args.output.write_bytes(data)
     print(f"Prepared {vertices} vertices and {faces} triangles")
 
