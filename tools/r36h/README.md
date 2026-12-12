@@ -195,6 +195,8 @@ Para comparar la precarga de pipelines, ejecutar dos pasadas con `RE3_VK_WORLD_P
 
 `RE3_VK_GPU_TRACE` escribe una traza separada de la cola Vulkan. `summarize_vk.py gpu.csv --core core.csv --duration 7` informa tiempos de arranque, de juego y del recorrido, con espera de valla, adquisición, envío y presentación por separado. El intervalo de GPU mide el trabajo enviado y puede incluir una dependencia de adquisición del swapchain.
 
+`RE3_OPENAL_STREAM_TRACE` registra los estados y la cola de radio y audio de misión. Añadir `--audio audio.csv` al informe cuenta las interrupciones confirmadas de cada canal de streaming en la sesión y, con `--core`, en el recorrido. Las pausas, búsquedas y finales de archivo se informan por separado. El hueco medido corresponde a la observación del motor. La salida audible y los archivos de voz requieren una verificación propia.
+
 El lanzador de Ports conserva localmente el perfil de variantes en `ports/gta3/vulkan-pipelines.txt`. La primera sesión registra las variantes observadas y la siguiente intenta precargarlas. El archivo se genera en cada equipo y queda fuera del paquete.
 
 La prueba en llvmpipe registró 11 variantes en la primera pasada y confirmó la precarga de las 11 en la segunda. Ambas pasadas cerraron normalmente. El peor intervalo entre los primeros 20 cuadros del motor fue 111,45 ms y 116,78 ms, respectivamente. Queda por comprobar el efecto en Mali con repeticiones comparables.

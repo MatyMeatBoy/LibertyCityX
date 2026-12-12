@@ -2,6 +2,7 @@
 """Summarize native Vulkan queue timing, optionally inside the driving window."""
 
 import argparse
+from collections import Counter
 import csv
 import json
 import math
@@ -42,10 +43,33 @@ def summarize(rows):
     return result
 
 
+def read_audio_trace(path):
+    lines = path.read_text(encoding="ascii").splitlines()
+    if not lines or lines[0] != "# re3 OpenAL stream trace v1":
+        raise ValueError("invalid OpenAL trace header")
+    footer = re.fullmatch(r"# samples=(\d+) dropped=(\d+)", lines[-1])
+    if not footer or int(footer[2]):
+        raise ValueError("OpenAL trace is incomplete or dropped samples")
+    rows = list(csv.DictReader(lines[1:-1], strict=True))
+    if int(footer[1]) != len(rows):
+        raise ValueError("unexpected OpenAL sample count")
+    return rows
+
+
+def summarize_audio(rows):
+    underruns = [row for row in rows if row["event"] == "underrun"]
+    return {
+        "events": dict(Counter(row["event"] for row in rows)),
+        "underruns_by_stream": dict(Counter(row["stream"] for row in underruns)),
+        "worst_observed_underrun_gap_ms": max((int(row["gap_ns"]) for row in underruns), default=0) / 1_000_000,
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("trace", type=Path, help="RE3_VK_GPU_TRACE output")
     parser.add_argument("--core", type=Path, help="engine trace for the driving window")
+    parser.add_argument("--audio", type=Path, help="optional RE3_OPENAL_STREAM_TRACE output")
     parser.add_argument("--duration", type=float, default=7, help="driving window seconds of game time")
     args = parser.parse_args()
     if not math.isfinite(args.duration) or args.duration <= 0:
@@ -54,6 +78,9 @@ def main():
         rows = read_gpu_trace(args.trace)
         report = {phase: summarize(selected) for phase in ("startup", "gameplay")
                   if (selected := [row for row in rows if row["phase"] == phase])}
+        audio = read_audio_trace(args.audio) if args.audio else None
+        if audio is not None:
+            report["audio"] = {"session": summarize_audio(audio)}
         if args.core:
             core, cap = read_trace(args.core)
             initial, window = driving_window(core, round(args.duration * 1000))
@@ -65,6 +92,10 @@ def main():
                 raise ValueError("Vulkan GPU trace and engine driving window do not overlap")
             report["drive"] = {"configured_cap": cap, "window_monotonic_ns": [begin_ns, end_ns],
                                **summarize(drive)}
+            if audio is not None:
+                report["audio"]["drive"] = summarize_audio([
+                    row for row in audio if begin_ns < int(row["time_ns"]) <= end_ns
+                ])
         print(json.dumps(report, indent=2))
     except (OSError, ValueError, TypeError, IndexError, KeyError, csv.Error) as error:
         parser.error(str(error))
