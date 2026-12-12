@@ -112,6 +112,17 @@ def summarize(rows, cap, start, duration, require_control):
             "list_and_pre_render": percentiles_ms(window, "render_list_ns"),
             "draw_scene": percentiles_ms(window, "scene_draw_ns"),
         }
+        worst = sorted(window, key=lambda row: int(row["render_ns"]), reverse=True)[:5]
+        report["slowest_render_callbacks"] = [
+            {
+                "elapsed_s": (int(row["begin_ns"]) - origin) / 1_000_000_000,
+                **{
+                    field: int(row[f"{field}_ns"]) / 1_000_000
+                    for field in ("render", "render_list", "scene_draw", "present")
+                },
+            }
+            for row in worst
+        ]
     return report
 
 
