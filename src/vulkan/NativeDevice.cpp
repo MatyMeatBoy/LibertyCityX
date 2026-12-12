@@ -379,6 +379,20 @@ uint32_t Im2DSamplerState()
     return filter | (addressU << 8) | (addressV << 12);
 }
 
+uint32_t NumericState(rw::int32 state)
+{
+    return uint32_t(reinterpret_cast<uintptr_t>(GetState(state)));
+}
+
+VkBlendFactor Im2DBlendFactor(uint32_t factor, VkBlendFactor fallback)
+{
+    constexpr VkBlendFactor factors[] = {VK_BLEND_FACTOR_ZERO, VK_BLEND_FACTOR_ONE,
+        VK_BLEND_FACTOR_SRC_COLOR, VK_BLEND_FACTOR_ONE_MINUS_SRC_COLOR, VK_BLEND_FACTOR_SRC_ALPHA,
+        VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, VK_BLEND_FACTOR_DST_ALPHA, VK_BLEND_FACTOR_ONE_MINUS_DST_ALPHA,
+        VK_BLEND_FACTOR_DST_COLOR, VK_BLEND_FACTOR_ONE_MINUS_DST_COLOR, VK_BLEND_FACTOR_SRC_ALPHA_SATURATE};
+    return factor >= rw::BLENDZERO && factor <= rw::BLENDSRCALPHASAT ? factors[factor - rw::BLENDZERO] : fallback;
+}
+
 void DrawIm2D(rw::PrimitiveType primitive, void *vertices, rw::int32 vertexCount,
               const uint16_t *indices, rw::int32 count)
 {
@@ -413,22 +427,38 @@ void DrawIm2D(rw::PrimitiveType primitive, void *vertices, rw::int32 vertexCount
     const auto *gpuVertices = static_cast<const ImmediateVertex *>(vertices);
     const auto verticesToUpload = uint32_t(indices ? vertexCount : count);
     const auto indicesToUpload = uint32_t(indices ? count : 0);
+    auto *raster = static_cast<rw::Raster *>(GetState(rw::TEXTURERASTER));
+    VkDescriptorImageInfo image{};
+    bool textureAlpha = false;
+    if (raster && !ResolveNativeRaster(raster, Im2DSamplerState(), image, textureAlpha)) {
+        Fail("could not resolve the Im2D raster");
+        return;
+    }
+    ImmediateBlend blend;
+    blend.enabled = GetState(rw::VERTEXALPHA) || textureAlpha;
+    blend.source = Im2DBlendFactor(NumericState(rw::SRCBLEND), blend.source);
+    blend.destination = Im2DBlendFactor(NumericState(rw::DESTBLEND), blend.destination);
+    blend.sourceAlpha = blend.source;
+    std::array<float, 2> alpha{-1000.0f, 1000.0f};
+    if (blend.enabled) {
+        const float reference = NumericState(rw::ALPHATESTREF) / 255.0f;
+        switch (NumericState(rw::ALPHATESTFUNC)) {
+        case rw::ALPHAGREATEREQUAL: alpha[0] = reference; break;
+        case rw::ALPHALESS: alpha[1] = reference; break;
+        }
+    }
     auto &immediate = context.colorEffect ? *context.colorEffect : *context.immediate;
     if (!immediate.BeginDraws(context.panel->Commands(), topologies[primitive],
-                             GetState(rw::ZTESTENABLE), GetState(rw::ZWRITEENABLE))) {
+                             GetState(rw::ZTESTENABLE), GetState(rw::ZWRITEENABLE), blend, alpha)) {
         Fail("could not bind the Im2D primitive pipeline");
         return;
     }
-    auto *raster = static_cast<rw::Raster *>(GetState(rw::TEXTURERASTER));
     if (!raster) {
         if (!immediate.Draw(gpuVertices, verticesToUpload, indices, indicesToUpload))
             Fail("Im2D draw exceeded the frame buffer");
         return;
     }
-    VkDescriptorImageInfo image{};
-    bool alpha = false;
-    if (!ResolveNativeRaster(raster, Im2DSamplerState(), image, alpha) ||
-        !immediate.DrawTextured(gpuVertices, verticesToUpload, indices, indicesToUpload, image)) {
+    if (!immediate.DrawTextured(gpuVertices, verticesToUpload, indices, indicesToUpload, image)) {
         Fail("could not record the textured Im2D draw");
         return;
     }

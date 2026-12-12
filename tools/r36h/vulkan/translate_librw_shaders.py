@@ -42,7 +42,7 @@ GAME_VARIANTS = {
 }
 
 
-def prepare(vertex, fragment, defines, point_size=False):
+def prepare(vertex, fragment, defines, point_size=False, immediate_alpha=False):
     array_sizes = dict(re.findall(r"^\s*#define\s+(\w+)\s+(\d+)\s*$", vertex + fragment, re.MULTILINE))
     uniforms = {}
     samplers = {}
@@ -95,6 +95,9 @@ def prepare(vertex, fragment, defines, point_size=False):
     vertex += "}\n"
     fragment = VARYING.sub(replace_varying, UNIFORM.sub("", fragment))
     fragment = re.sub(r"\bout\s+vec4\s+fragColor\s*;", "layout(location = 0) out vec4 fragColor;", fragment)
+    if immediate_alpha:
+        fragment = ("layout(push_constant) uniform ImmediateAlpha { vec2 immediateAlphaRef; };\n"
+                    + re.sub(r"\bu_alphaRef\b", "immediateAlphaRef", fragment))
     return prologue + vertex, prologue + fragment
 
 
@@ -116,7 +119,10 @@ def main():
         source_dir = args.game_shader_dir if name in GAME_VARIANTS else args.shader_dir
         vertex = (args.shader_dir / "header.vert").read_text() + "\n" + (source_dir / vs).read_text()
         fragment = (args.shader_dir / "header.frag").read_text() + "\n" + (source_dir / fs).read_text()
-        for stage, source in zip(("vert", "frag"), prepare(vertex, fragment, defines, point_size=name in ("im2d", "im3d"))):
+        immediate_alpha = name in ("im2d", "gta3-color-filter", "gta3-contrast")
+        stages = prepare(vertex, fragment, defines, point_size=name in ("im2d", "im3d"),
+                         immediate_alpha=immediate_alpha)
+        for stage, source in zip(("vert", "frag"), stages):
             translated = args.output_dir / f"{name}.{stage}"
             translated.write_text(source, encoding="utf-8")
             subprocess.run([args.compiler, "-V", str(translated), "-o", str(translated.with_suffix(f".{stage}.spv"))],

@@ -66,9 +66,12 @@ Immediate::~Immediate()
     if (!device)
         return;
     vkDeviceWaitIdle(device);
-    for (const auto pipeline : pipelines)
-        if (pipeline)
-            vkDestroyPipeline(device, pipeline, nullptr);
+    for (const auto &pipeline : pipelines)
+        vkDestroyPipeline(device, pipeline.second, nullptr);
+    if (vertexShader)
+        vkDestroyShaderModule(device, vertexShader, nullptr);
+    if (fragmentShader)
+        vkDestroyShaderModule(device, fragmentShader, nullptr);
     if (layout)
         vkDestroyPipelineLayout(device, layout, nullptr);
     if (livePool)
@@ -276,109 +279,121 @@ void Immediate::WriteDescriptor(VkDescriptorSet set, const VkDescriptorImageInfo
 bool Immediate::CreatePipeline(const char *vertexSpv, const char *fragmentSpv, bool depthTest, bool spatial)
 {
     const auto device = panel.Device();
+    const VkPushConstantRange alphaRange{VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(float) * 2};
     VkPipelineLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
     layoutInfo.setLayoutCount = 1;
     layoutInfo.pSetLayouts = &descriptorLayout;
+    layoutInfo.pushConstantRangeCount = 1;
+    layoutInfo.pPushConstantRanges = &alphaRange;
     if (!Check(vkCreatePipelineLayout(device, &layoutInfo, nullptr, &layout), "immediate pipeline layout"))
         return false;
-    const auto vertex = ReadShader(device, vertexSpv);
-    const auto fragment = ReadShader(device, fragmentSpv);
-    bool success = false;
-    if (vertex && fragment) {
-        VkPipelineShaderStageCreateInfo stages[] = {
-            {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT,
-             vertex, "main", nullptr},
-            {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT,
-             fragment, "main", nullptr},
-        };
-        const uint32_t vertexSize = dualTextures ? sizeof(ImmediateVertexUV2) : sizeof(ImmediateVertex);
-        const VkVertexInputBindingDescription binding{0, vertexSize, VK_VERTEX_INPUT_RATE_VERTEX};
-        const VkVertexInputAttributeDescription attributes[] = {
-            {0, 0, spatial ? VK_FORMAT_R32G32B32_SFLOAT : VK_FORMAT_R32G32B32A32_SFLOAT,
-             offsetof(ImmediateVertex, x)},
-            {2, 0, VK_FORMAT_R8G8B8A8_UNORM, offsetof(ImmediateVertex, r)},
-            {5, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(ImmediateVertex, u)},
-            {6, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(ImmediateVertexUV2, u)},
-        };
-        VkPipelineVertexInputStateCreateInfo input{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
-        input.vertexBindingDescriptionCount = 1;
-        input.pVertexBindingDescriptions = &binding;
-        input.vertexAttributeDescriptionCount = dualTextures ? 4 : 3;
-        input.pVertexAttributeDescriptions = attributes;
-        VkPipelineInputAssemblyStateCreateInfo assembly{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
-        assembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
-        const auto extent = panel.Extent();
-        VkViewport viewport{0, 0, float(extent.width), float(extent.height), 0, 1};
-        VkRect2D scissor{{0, 0}, extent};
-        VkPipelineViewportStateCreateInfo viewportState{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
-        viewportState.viewportCount = viewportState.scissorCount = 1;
-        viewportState.pViewports = &viewport;
-        viewportState.pScissors = &scissor;
-        VkPipelineRasterizationStateCreateInfo raster{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
-        raster.polygonMode = VK_POLYGON_MODE_FILL;
-        raster.cullMode = VK_CULL_MODE_NONE;
-        raster.lineWidth = 1.0f;
-        VkPipelineMultisampleStateCreateInfo samples{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
-        samples.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
-        VkPipelineColorBlendAttachmentState blend{};
-        blend.blendEnable = VK_TRUE;
-        blend.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
-        blend.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
-        blend.colorBlendOp = VK_BLEND_OP_ADD;
-        blend.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
-        blend.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
-        blend.alphaBlendOp = VK_BLEND_OP_ADD;
-        blend.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
-                               VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
-        VkPipelineColorBlendStateCreateInfo blends{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
-        blends.attachmentCount = 1;
-        blends.pAttachments = &blend;
-        const auto format = panel.Format();
-        VkPipelineRenderingCreateInfo target{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
-        target.colorAttachmentCount = 1;
-        target.pColorAttachmentFormats = &format;
-        target.depthAttachmentFormat = panel.DepthFormat();
-        VkPipelineDepthStencilStateCreateInfo depth{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
-        depth.depthTestEnable = depthTest;
-        depth.depthWriteEnable = depthTest;
-        depth.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
-        VkGraphicsPipelineCreateInfo info{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
-        info.pNext = &target;
-        info.stageCount = 2;
-        info.pStages = stages;
-        info.pVertexInputState = &input;
-        info.pInputAssemblyState = &assembly;
-        info.pViewportState = &viewportState;
-        info.pRasterizationState = &raster;
-        info.pMultisampleState = &samples;
-        info.pColorBlendState = &blends;
-        info.pDepthStencilState = &depth;
-        info.layout = layout;
-        const VkDynamicState depthState[] = {VK_DYNAMIC_STATE_DEPTH_TEST_ENABLE,
-            VK_DYNAMIC_STATE_DEPTH_WRITE_ENABLE, VK_DYNAMIC_STATE_DEPTH_COMPARE_OP};
-        VkPipelineDynamicStateCreateInfo dynamic{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
-        if (allPrimitives) {
-            dynamic.dynamicStateCount = sizeof(depthState) / sizeof(depthState[0]);
-            dynamic.pDynamicStates = depthState;
-            info.pDynamicState = &dynamic;
-        }
-        success = true;
-        for (uint32_t i = 0; i < pipelines.size(); ++i) {
-            if (!allPrimitives && i != VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST)
-                continue;
-            assembly.topology = VkPrimitiveTopology(i);
-            if (!Check(vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &info, nullptr, &pipelines[i]),
-                       "immediate pipeline")) {
-                success = false;
-                break;
-            }
-        }
+    vertexShader = ReadShader(device, vertexSpv);
+    fragmentShader = ReadShader(device, fragmentSpv);
+    if (!vertexShader || !fragmentShader)
+        return false;
+    pipelineDepth = depthTest;
+    pipelineSpatial = spatial;
+    for (unsigned i = VK_PRIMITIVE_TOPOLOGY_POINT_LIST; i <= VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN; ++i) {
+        if ((allPrimitives || i == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST) && !Pipeline(VkPrimitiveTopology(i), {}))
+            return false;
     }
-    if (fragment)
-        vkDestroyShaderModule(device, fragment, nullptr);
-    if (vertex)
-        vkDestroyShaderModule(device, vertex, nullptr);
-    return success;
+    return true;
+}
+
+VkPipeline Immediate::Pipeline(VkPrimitiveTopology topology, ImmediateBlend state)
+{
+    if (topology > VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN ||
+        (!allPrimitives && topology != VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST))
+        return VK_NULL_HANDLE;
+    if (!state.enabled)
+        state = {false, VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ZERO, VK_BLEND_FACTOR_ONE};
+    const PipelineKey key{topology, state.enabled, state.source, state.destination, state.sourceAlpha};
+    const auto found = pipelines.find(key);
+    if (found != pipelines.end())
+        return found->second;
+    const auto device = panel.Device();
+    VkPipelineShaderStageCreateInfo stages[] = {
+        {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT,
+         vertexShader, "main", nullptr},
+        {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT,
+         fragmentShader, "main", nullptr},
+    };
+    const uint32_t vertexSize = dualTextures ? sizeof(ImmediateVertexUV2) : sizeof(ImmediateVertex);
+    const VkVertexInputBindingDescription binding{0, vertexSize, VK_VERTEX_INPUT_RATE_VERTEX};
+    const VkVertexInputAttributeDescription attributes[] = {
+        {0, 0, pipelineSpatial ? VK_FORMAT_R32G32B32_SFLOAT : VK_FORMAT_R32G32B32A32_SFLOAT,
+         offsetof(ImmediateVertex, x)},
+        {2, 0, VK_FORMAT_R8G8B8A8_UNORM, offsetof(ImmediateVertex, r)},
+        {5, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(ImmediateVertex, u)},
+        {6, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(ImmediateVertexUV2, u)},
+    };
+    VkPipelineVertexInputStateCreateInfo input{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+    input.vertexBindingDescriptionCount = 1;
+    input.pVertexBindingDescriptions = &binding;
+    input.vertexAttributeDescriptionCount = dualTextures ? 4 : 3;
+    input.pVertexAttributeDescriptions = attributes;
+    VkPipelineInputAssemblyStateCreateInfo assembly{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
+    assembly.topology = topology;
+    const auto extent = panel.Extent();
+    VkViewport viewport{0, 0, float(extent.width), float(extent.height), 0, 1};
+    VkRect2D scissor{{0, 0}, extent};
+    VkPipelineViewportStateCreateInfo viewportState{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
+    viewportState.viewportCount = viewportState.scissorCount = 1;
+    viewportState.pViewports = &viewport;
+    viewportState.pScissors = &scissor;
+    VkPipelineRasterizationStateCreateInfo raster{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
+    raster.polygonMode = VK_POLYGON_MODE_FILL;
+    raster.cullMode = VK_CULL_MODE_NONE;
+    raster.lineWidth = 1.0f;
+    VkPipelineMultisampleStateCreateInfo samples{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
+    samples.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+    VkPipelineColorBlendAttachmentState blend{};
+    blend.blendEnable = state.enabled;
+    blend.srcColorBlendFactor = state.source;
+    blend.dstColorBlendFactor = state.destination;
+    blend.colorBlendOp = VK_BLEND_OP_ADD;
+    blend.srcAlphaBlendFactor = state.sourceAlpha;
+    blend.dstAlphaBlendFactor = state.destination;
+    blend.alphaBlendOp = VK_BLEND_OP_ADD;
+    blend.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
+                           VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+    VkPipelineColorBlendStateCreateInfo blends{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
+    blends.attachmentCount = 1;
+    blends.pAttachments = &blend;
+    const auto format = panel.Format();
+    VkPipelineRenderingCreateInfo target{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
+    target.colorAttachmentCount = 1;
+    target.pColorAttachmentFormats = &format;
+    target.depthAttachmentFormat = panel.DepthFormat();
+    VkPipelineDepthStencilStateCreateInfo depth{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+    depth.depthTestEnable = pipelineDepth;
+    depth.depthWriteEnable = pipelineDepth;
+    depth.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
+    VkGraphicsPipelineCreateInfo info{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+    info.pNext = &target;
+    info.stageCount = 2;
+    info.pStages = stages;
+    info.pVertexInputState = &input;
+    info.pInputAssemblyState = &assembly;
+    info.pViewportState = &viewportState;
+    info.pRasterizationState = &raster;
+    info.pMultisampleState = &samples;
+    info.pColorBlendState = &blends;
+    info.pDepthStencilState = &depth;
+    info.layout = layout;
+    const VkDynamicState depthState[] = {VK_DYNAMIC_STATE_DEPTH_TEST_ENABLE,
+        VK_DYNAMIC_STATE_DEPTH_WRITE_ENABLE, VK_DYNAMIC_STATE_DEPTH_COMPARE_OP};
+    VkPipelineDynamicStateCreateInfo dynamic{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
+    if (allPrimitives) {
+        dynamic.dynamicStateCount = sizeof(depthState) / sizeof(depthState[0]);
+        dynamic.pDynamicStates = depthState;
+        info.pDynamicState = &dynamic;
+    }
+    VkPipeline pipeline{};
+    if (!Check(vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &info, nullptr, &pipeline), "immediate pipeline"))
+        return VK_NULL_HANDLE;
+    pipelines.emplace(key, pipeline);
+    return pipeline;
 }
 
 bool Immediate::BeginFrame()
@@ -413,13 +428,16 @@ void Immediate::SetEffectParameters(const float *first, const float *second)
         std::memcpy(base + offsetof(ImmediateUniforms, effectSecond), second, sizeof(ImmediateUniforms::effectSecond));
 }
 
-bool Immediate::BeginDraws(VkCommandBuffer target, VkPrimitiveTopology topology, bool depthTest, bool depthWrite)
+bool Immediate::BeginDraws(VkCommandBuffer target, VkPrimitiveTopology topology, bool depthTest, bool depthWrite,
+                           ImmediateBlend blend, std::array<float, 2> alpha)
 {
-    if (size_t(topology) >= pipelines.size() || !pipelines[topology])
+    const auto pipeline = Pipeline(topology, blend);
+    if (!pipeline)
         return false;
     drawCommands = target;
     const VkDeviceSize vertexOffset = 0;
-    vkCmdBindPipeline(target, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelines[topology]);
+    vkCmdBindPipeline(target, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+    vkCmdPushConstants(target, layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(alpha), alpha.data());
     if (allPrimitives) {
         vkCmdSetDepthTestEnable(target, depthTest || depthWrite);
         vkCmdSetDepthWriteEnable(target, depthWrite);

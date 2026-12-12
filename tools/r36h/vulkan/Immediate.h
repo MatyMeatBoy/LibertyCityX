@@ -4,7 +4,9 @@
 #include "Texture.h"
 
 #include <array>
+#include <map>
 #include <memory>
+#include <tuple>
 
 namespace re3::vulkan {
 
@@ -21,6 +23,12 @@ struct ImmediateTexture {
     const uint8_t *rgba;
     VkExtent2D extent;
     bool linearRepeat;
+};
+struct ImmediateBlend {
+    bool enabled = true;
+    VkBlendFactor source = VK_BLEND_FACTOR_SRC_ALPHA;
+    VkBlendFactor destination = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    VkBlendFactor sourceAlpha = VK_BLEND_FACTOR_ONE;
 };
 
 // The position, color and UV have the same byte layout as librw's Im2DVertex.
@@ -43,7 +51,8 @@ public:
     bool OpenUV2(const char *vertexSpv, const char *fragmentSpv);
     bool BeginFrame();
     bool BeginDraws(VkCommandBuffer target, VkPrimitiveTopology topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
-                    bool depthTest = true, bool depthWrite = true);
+                    bool depthTest = true, bool depthWrite = true, ImmediateBlend blend = {},
+                    std::array<float, 2> alpha = {-1000.0f, 1000.0f});
     void SetCamera(const float *projectionAndView);
     void SetWorld(const float *world);
     void SetEffectParameters(const float *first, const float *second = nullptr);
@@ -70,6 +79,7 @@ private:
                   uint32_t indexCount, const VkDescriptorImageInfo &first, const VkDescriptorImageInfo *second);
     bool DrawWithSet(const Range &range, VkDescriptorSet set);
     bool CreatePipeline(const char *vertexSpv, const char *fragmentSpv, bool depthTest, bool spatial);
+    VkPipeline Pipeline(VkPrimitiveTopology topology, ImmediateBlend blend);
 
     Panel &panel;
     VkBuffer buffer = VK_NULL_HANDLE;
@@ -88,7 +98,12 @@ private:
     VkDescriptorPool livePool = VK_NULL_HANDLE;
     bool dualTextures = false;
     VkPipelineLayout layout = VK_NULL_HANDLE;
-    std::array<VkPipeline, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN + 1> pipelines{};
+    using PipelineKey = std::tuple<VkPrimitiveTopology, bool, VkBlendFactor, VkBlendFactor, VkBlendFactor>;
+    std::map<PipelineKey, VkPipeline> pipelines;
+    VkShaderModule vertexShader = VK_NULL_HANDLE;
+    VkShaderModule fragmentShader = VK_NULL_HANDLE;
+    bool pipelineDepth = false;
+    bool pipelineSpatial = false;
     bool allPrimitives = false;
     uint32_t usedVertices = 0;
     uint32_t usedIndices = 0;
