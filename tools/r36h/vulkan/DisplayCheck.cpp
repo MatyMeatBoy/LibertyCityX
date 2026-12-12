@@ -63,6 +63,76 @@ struct TextureFile {
     VkExtent2D extent{};
 };
 
+class DrawTimer
+{
+public:
+    explicit DrawTimer(re3::vulkan::Panel &panel) : panel(panel)
+    {
+        uint32_t count = 0;
+        vkGetPhysicalDeviceQueueFamilyProperties(panel.PhysicalDevice(), &count, nullptr);
+        std::vector<VkQueueFamilyProperties> queues(count);
+        vkGetPhysicalDeviceQueueFamilyProperties(panel.PhysicalDevice(), &count, queues.data());
+        if (panel.QueueFamily() >= count || !queues[panel.QueueFamily()].timestampValidBits)
+            return;
+        const auto bits = queues[panel.QueueFamily()].timestampValidBits;
+        mask = bits == 64 ? UINT64_MAX : (uint64_t(1) << bits) - 1;
+        VkPhysicalDeviceProperties gpu{};
+        vkGetPhysicalDeviceProperties(panel.PhysicalDevice(), &gpu);
+        period = gpu.limits.timestampPeriod;
+        VkQueryPoolCreateInfo info{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+        info.queryType = VK_QUERY_TYPE_TIMESTAMP;
+        info.queryCount = 2;
+        if (vkCreateQueryPool(panel.Device(), &info, nullptr, &pool) != VK_SUCCESS)
+            pool = VK_NULL_HANDLE;
+    }
+
+    ~DrawTimer()
+    {
+        if (pool) {
+            vkDeviceWaitIdle(panel.Device());
+            vkDestroyQueryPool(panel.Device(), pool, nullptr);
+        }
+    }
+
+    void Start(unsigned frame)
+    {
+        if (!pool)
+            return;
+        // BeginFrame already waited for the fence from the preceding submission.
+        if (frame > 10) {
+            uint64_t ticks[2]{};
+            if (vkGetQueryPoolResults(panel.Device(), pool, 0, 2, sizeof(ticks), ticks,
+                                      sizeof(uint64_t), VK_QUERY_RESULT_64_BIT) == VK_SUCCESS)
+                samples.push_back(double((ticks[1] - ticks[0]) & mask) * period / 1'000'000.0);
+        }
+        vkCmdResetQueryPool(panel.Commands(), pool, 0, 2);
+        vkCmdWriteTimestamp(panel.Commands(), VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, pool, 0);
+    }
+
+    void Finish() const
+    {
+        if (pool)
+            vkCmdWriteTimestamp(panel.Commands(), VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, pool, 1);
+    }
+
+    void Report()
+    {
+        if (samples.empty())
+            return;
+        std::sort(samples.begin(), samples.end());
+        const auto pct = [&](size_t p) { return samples[(p * samples.size() + 99) / 100 - 1]; };
+        std::printf("Vulkan GPU draw (%zu samples): p50 %.3f ms, p95 %.3f ms, p99 %.3f ms\n",
+                    samples.size(), pct(50), pct(95), pct(99));
+    }
+
+private:
+    re3::vulkan::Panel &panel;
+    VkQueryPool pool = VK_NULL_HANDLE;
+    uint64_t mask = 0;
+    double period = 0.0;
+    std::vector<double> samples;
+};
+
 bool LoadTexture(const std::string &path, TextureFile &texture)
 {
     std::ifstream file(path, std::ios::binary);
@@ -83,6 +153,7 @@ bool CheckDisplay(const char *vertexSpv, const char *fragmentSpv, const std::vec
     if (!panel.Open({640, 480}, 59936))
         return false;
     re3::vulkan::Immediate immediate(panel);
+    DrawTimer drawTimer(panel);
     const bool checkDepth = !batches.empty() && std::getenv("RE3_VK_CHECK_DEPTH");
     const bool checkTexture = !batches.empty() && std::getenv("RE3_VK_CHECK_TEXTURE");
     const bool replaySpatial = camera || (!batches.empty() && std::getenv("RE3_VK_REPLAY_IM3D"));
@@ -188,6 +259,7 @@ bool CheckDisplay(const char *vertexSpv, const char *fragmentSpv, const std::vec
         rendering.colorAttachmentCount = 1;
         rendering.pColorAttachments = &color;
         rendering.pDepthAttachment = &depth;
+        drawTimer.Start(frame);
         vkCmdBeginRendering(panel.Commands(), &rendering);
         if (vertexSpv)
             immediate.BeginDraws();
@@ -218,6 +290,7 @@ bool CheckDisplay(const char *vertexSpv, const char *fragmentSpv, const std::vec
             vkCmdClearAttachments(panel.Commands(), 1, &bar, 1, &rect);
         }
         vkCmdEndRendering(panel.Commands());
+        drawTimer.Finish();
         if (!batches.empty() && frame + 1 == frameCount)
             sampledColor = immediate.SampleColor(sample);
         if (!panel.Present() || !drew)
@@ -235,6 +308,7 @@ bool CheckDisplay(const char *vertexSpv, const char *fragmentSpv, const std::vec
     std::printf("Present returns after warmup: %.2f/s, p95 %.3f ms, p99 %.3f ms, max %.3f ms\n",
                 rate, intervals[(95 * intervals.size() + 99) / 100 - 1],
                 intervals[(99 * intervals.size() + 99) / 100 - 1], intervals.back());
+    drawTimer.Report();
     if (!batches.empty())
         std::printf("Captured librw %s batches per frame: %zu\n",
                     replaySpatial ? "Im3D" : "Im2D", batches.size());
