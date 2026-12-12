@@ -198,6 +198,10 @@ ScreenDroplets::Render(void)
 {
 	ScreenDrop *drop;
 
+	// The droplets sample the scene only when there is geometry to draw.
+	if(ms_numDrops > 0)
+		CPostFX::GetBackBuffer(Scene.camera);
+
 	DefinedState();
 	RwRenderStateSet(rwRENDERSTATETEXTURERASTER, RwTextureGetRaster(ms_maskTex));
 	RwRenderStateSet(rwRENDERSTATEFOGENABLE, FALSE);
