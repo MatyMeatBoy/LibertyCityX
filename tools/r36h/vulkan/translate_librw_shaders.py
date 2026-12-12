@@ -42,7 +42,7 @@ GAME_VARIANTS = {
 }
 
 
-def prepare(vertex, fragment, defines):
+def prepare(vertex, fragment, defines, point_size=False):
     array_sizes = dict(re.findall(r"^\s*#define\s+(\w+)\s+(\d+)\s*$", vertex + fragment, re.MULTILINE))
     uniforms = {}
     samplers = {}
@@ -89,7 +89,10 @@ def prepare(vertex, fragment, defines):
     vertex, mains = MAIN.subn("void rw_main()", vertex)
     if mains != 1:
         raise ValueError("expected a single vertex entry point")
-    vertex += "\nvoid main() {\n    rw_main();\n    gl_Position.y = -gl_Position.y;\n    gl_Position.z = (gl_Position.z + gl_Position.w) * 0.5;\n}\n"
+    vertex += "\nvoid main() {\n    rw_main();\n    gl_Position.y = -gl_Position.y;\n    gl_Position.z = (gl_Position.z + gl_Position.w) * 0.5;\n"
+    if point_size:
+        vertex += "    gl_PointSize = 1.0;\n"
+    vertex += "}\n"
     fragment = VARYING.sub(replace_varying, UNIFORM.sub("", fragment))
     fragment = re.sub(r"\bout\s+vec4\s+fragColor\s*;", "layout(location = 0) out vec4 fragColor;", fragment)
     return prologue + vertex, prologue + fragment
@@ -113,7 +116,7 @@ def main():
         source_dir = args.game_shader_dir if name in GAME_VARIANTS else args.shader_dir
         vertex = (args.shader_dir / "header.vert").read_text() + "\n" + (source_dir / vs).read_text()
         fragment = (args.shader_dir / "header.frag").read_text() + "\n" + (source_dir / fs).read_text()
-        for stage, source in zip(("vert", "frag"), prepare(vertex, fragment, defines)):
+        for stage, source in zip(("vert", "frag"), prepare(vertex, fragment, defines, point_size=name == "im3d")):
             translated = args.output_dir / f"{name}.{stage}"
             translated.write_text(source, encoding="utf-8")
             subprocess.run([args.compiler, "-V", str(translated), "-o", str(translated.with_suffix(f".{stage}.spv"))],

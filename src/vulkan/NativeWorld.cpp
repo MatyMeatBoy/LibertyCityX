@@ -27,7 +27,9 @@ namespace {
 constexpr uint32_t DrawCapacity = 8192;
 constexpr uint32_t SkinDrawCapacity = 1024;
 constexpr VkDeviceSize MeshCapacity = 32 * 1024 * 1024;
-enum Shader { Default, LocalLights, Vehicle, Skin, SkinLocalLights, LightmappedWorld, Rim, RimSkin, Gloss, ShaderCount };
+enum Shader {
+    Default, LocalLights, Vehicle, Skin, SkinLocalLights, LightmappedWorld, Rim, RimSkin, Gloss, Immediate3D, ShaderCount
+};
 
 struct MeshDraw {
     VkDeviceSize vertexOffset;
@@ -51,6 +53,9 @@ struct NativeWorld {
     void BeginFrame();
     void Draw(rw::Atomic &atomic);
     bool UploadGeometry(rw::Geometry &geometry, GeometryDraw &output);
+    bool Stage(const void *source, VkDeviceSize bytes, VkDeviceSize &offset);
+    bool DrawImmediate(rw::Camera &camera, const std::array<float, 16> &transform, VkPrimitiveTopology topology,
+                       VkDeviceSize vertexOffset, uint32_t vertexCount, const uint16_t *indices, uint32_t indexCount);
     VkDescriptorSet Descriptor(const VkDescriptorImageInfo &base, const VkDescriptorImageInfo &effect, bool skinned);
     VkPipeline Pipeline(Shader shader, const WorldPipelineState &state);
 
@@ -174,6 +179,24 @@ WorldAlphaTest AlphaTest(uint32_t state)
     }
 }
 
+VkPipelineVertexInputStateCreateInfo Immediate3DInput()
+{
+    using Vertex = rw::gl3::Im3DVertex;
+    static constexpr VkVertexInputBindingDescription binding{0, sizeof(Vertex), VK_VERTEX_INPUT_RATE_VERTEX};
+    static constexpr VkVertexInputAttributeDescription attributes[] = {
+        {0, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(Vertex, position)},
+        {2, 0, VK_FORMAT_R8G8B8A8_UNORM, offsetof(Vertex, r)},
+        {5, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(Vertex, u)}
+    };
+    VkPipelineVertexInputStateCreateInfo state{};
+    state.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
+    state.vertexBindingDescriptionCount = 1;
+    state.pVertexBindingDescriptions = &binding;
+    state.vertexAttributeDescriptionCount = 3;
+    state.pVertexAttributeDescriptions = attributes;
+    return state;
+}
+
 VkShaderModule LoadModule(VkDevice device, const std::string &filename)
 {
     std::ifstream file(filename, std::ios::binary | std::ios::ate);
@@ -221,7 +244,7 @@ bool NativeWorld::Open()
     const std::string root = directory && *directory ? directory : RE3_VK_SHADER_DIR;
     static constexpr const char *names[] = {"default", "default-local-lights", "gta3-vehicle", "skin",
                                             "skin-local-lights", "gta3-world", "gta3-rim", "gta3-rim-skin",
-                                            "gta3-gloss"};
+                                            "gta3-gloss", "im3d"};
     for (size_t i = 0; i < ShaderCount; ++i) {
         shaders[i][0] = LoadModule(device, root + "/" + names[i] + ".vert.spv");
         shaders[i][1] = LoadModule(device, root + "/" + names[i] + ".frag.spv");
@@ -312,6 +335,16 @@ void NativeWorld::BeginFrame()
     descriptors.clear();
     vkResetDescriptorPool(panel.Device(), pool, 0);
     usedMeshBytes = 0;
+}
+
+bool NativeWorld::Stage(const void *source, VkDeviceSize bytes, VkDeviceSize &offset)
+{
+    offset = (usedMeshBytes + 3) & ~VkDeviceSize(3);
+    if (offset > MeshCapacity || bytes > MeshCapacity - offset)
+        return false;
+    std::memcpy(meshData + offset, source, bytes);
+    usedMeshBytes = offset + bytes;
+    return true;
 }
 
 bool NativeWorld::UploadGeometry(rw::Geometry &geometry, GeometryDraw &output)
@@ -460,12 +493,75 @@ VkPipeline NativeWorld::Pipeline(Shader shader, const WorldPipelineState &state)
     if (existing != pipelines.end())
         return existing->second;
     VkPipeline pipeline{};
+    const auto input = shader == Immediate3D ? Immediate3DInput() :
+        WorldVertexInput(shader == Skin || shader == SkinLocalLights || shader == RimSkin);
     if (CreateWorldPipeline(panel.Device(), cache, layout, shaders[shader][0], shaders[shader][1],
-                            WorldVertexInput(shader == Skin || shader == SkinLocalLights || shader == RimSkin),
-                            state, &pipeline) != VK_SUCCESS)
+                            input, state, &pipeline) != VK_SUCCESS)
         return VK_NULL_HANDLE;
     pipelines.emplace(key, pipeline);
     return pipeline;
+}
+
+bool NativeWorld::DrawImmediate(rw::Camera &camera, const std::array<float, 16> &transform,
+    VkPrimitiveTopology topology, VkDeviceSize vertexOffset, uint32_t vertexCount,
+    const uint16_t *indices, uint32_t indexCount)
+{
+    auto image = white.Descriptor();
+    bool textureAlpha = false;
+    auto *texture = static_cast<rw::Raster *>(rw::GetRenderStatePtr(rw::TEXTURERASTER));
+    if (texture) {
+        const auto filter = rw::GetRenderState(rw::TEXTUREFILTER);
+        const auto addressU = rw::GetRenderState(rw::TEXTUREADDRESSU);
+        const auto addressV = rw::GetRenderState(rw::TEXTUREADDRESSV);
+        ResolveNativeRaster(texture, filter | (addressU << 8) | (addressV << 12), image, textureAlpha);
+    }
+    const auto set = Descriptor(image, white.Descriptor(), false);
+    if (!set)
+        return false;
+    VkDeviceSize indexOffset{};
+    if (indices && !Stage(indices, sizeof(*indices) * indexCount, indexOffset))
+        return false;
+    WorldUniforms data;
+    CameraUniforms(data, camera);
+    data.world = transform;
+    WorldPipelineState state;
+    state.colorFormat = panel.Format();
+    state.depthFormat = panel.DepthFormat();
+    state.topology = topology;
+    const auto cull = rw::GetRenderState(rw::CULLMODE);
+    state.cullMode = cull == rw::CULLBACK ? VK_CULL_MODE_BACK_BIT :
+                     cull == rw::CULLFRONT ? VK_CULL_MODE_FRONT_BIT : VK_CULL_MODE_NONE;
+    state.depthTest = rw::GetRenderState(rw::ZTESTENABLE);
+    state.depthWrite = rw::GetRenderState(rw::ZWRITEENABLE);
+    state.blend = rw::GetRenderState(rw::VERTEXALPHA) || textureAlpha;
+    state.source = Blend(rw::GetRenderState(rw::SRCBLEND), state.source);
+    state.destination = Blend(rw::GetRenderState(rw::DESTBLEND), state.destination);
+    // The GLES immediate path calls glDrawArrays/Elements directly without
+    // splitting the primitive into the mesh path's GS alpha passes.
+    data.alpha = WorldAlphaRange(state.blend ? AlphaTest(rw::GetRenderState(rw::ALPHATESTFUNC)) :
+                                              WorldAlphaTest::Always,
+                                 rw::GetRenderState(rw::ALPHATESTREF) / 255.0f);
+    const auto pipeline = Pipeline(Immediate3D, state);
+    uint32_t offset{};
+    if (!pipeline || !uniforms.Append(data, offset))
+        return false;
+    const auto commands = panel.Commands();
+    const auto extent = panel.Extent();
+    const VkViewport viewport{0.0f, 0.0f, float(extent.width), float(extent.height), 0.0f, 1.0f};
+    const VkRect2D scissor{{0, 0}, extent};
+    vkCmdSetViewport(commands, 0, 1, &viewport);
+    vkCmdSetScissor(commands, 0, 1, &scissor);
+    vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+    vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &set, 1, &offset);
+    vkCmdBindVertexBuffers(commands, 0, 1, &meshBuffer, &vertexOffset);
+    if (indices) {
+        vkCmdBindIndexBuffer(commands, meshBuffer, indexOffset, VK_INDEX_TYPE_UINT16);
+        vkCmdDrawIndexed(commands, indexCount, 1, 0, 0, 0);
+    } else {
+        vkCmdDraw(commands, vertexCount, 1, 0, 0);
+    }
+    ++stats.immediate3DDraws;
+    return true;
 }
 
 void NativeWorld::Draw(rw::Atomic &atomic)
@@ -718,6 +814,17 @@ void SetNativeWorldCamera(rw::Camera *camera)
 NativeWorldProbeStats GetNativeWorldProbeStats()
 {
     return world ? world->stats : NativeWorldProbeStats{};
+}
+
+bool StageNativeIm3DVertices(const void *vertices, std::size_t bytes, VkDeviceSize &offset)
+{
+    return world && world->Stage(vertices, bytes, offset);
+}
+
+bool DrawNativeIm3D(rw::Camera &camera, const std::array<float, 16> &transform, VkPrimitiveTopology topology,
+    VkDeviceSize vertexOffset, uint32_t vertexCount, const uint16_t *indices, uint32_t indexCount)
+{
+    return world && world->DrawImmediate(camera, transform, topology, vertexOffset, vertexCount, indices, indexCount);
 }
 
 } // namespace re3::vulkan
