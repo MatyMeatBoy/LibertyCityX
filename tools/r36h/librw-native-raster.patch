@@ -1,0 +1,11 @@
+--- a/src/gl/gl3raster.cpp
++++ b/src/gl/gl3raster.cpp
+@@ -826,6 +826,8 @@ destroyNativeRaster(void *object, int32 offset, int32)
+ 	Raster *raster = (Raster*)object;
+ 	Gl3Raster *natras = PLUGINOFFSET(Gl3Raster, object, offset);
+ #ifdef RW_OPENGL
++	if(natras->texid == 0 && natras->fbo == 0 && natras->fboMate == nil && natras->backingStore == nil)
++		return object;
+ 	evictRaster(raster);
+ 	switch(raster->type){
+ 	case Raster::NORMAL:
