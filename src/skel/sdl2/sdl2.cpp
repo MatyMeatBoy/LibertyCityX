@@ -24,6 +24,8 @@ long _dwOperatingSystemVersion;
 #include "ControllerConfig.h"
 #include "Frontend.h"
 #include "Game.h"
+#include "CutsceneMgr.h"
+#include "PlayerInfo.h"
 #include "PCSave.h"
 #include "MemoryCard.h"
 #include "Sprite2d.h"
@@ -36,6 +38,7 @@ long _dwOperatingSystemVersion;
 
 #ifdef __linux__
 extern "C" void RE3DiagnosticFrontendReady(void) __attribute__((weak));
+extern "C" void RE3DiagnosticPlayerReady(void) __attribute__((weak));
 #endif
 
 #define MAX_SUBSYSTEMS		(16)
@@ -1675,8 +1678,18 @@ main(int argc, char *argv[])
 						const double ms = cycles / CTimer::GetCyclesPerMillisecond();
 						if ( RwInitialised )
 						{
-							if (!CMenuManager::m_PrefsFrameLimiter || 1000.0 / RsGlobal.maxFPS < ms)
+							if (!CMenuManager::m_PrefsFrameLimiter || 1000.0 / RsGlobal.maxFPS < ms) {
 								RsEventHandler(rsIDLE, (void *)TRUE);
+#ifdef __linux__
+								static bool diagnosticPlayerReady = false;
+								if (RE3DiagnosticPlayerReady && !diagnosticPlayerReady && !CTimer::GetIsPaused() &&
+								    !CCutsceneMgr::IsCutsceneProcessing() && !FrontEndMenuManager.m_bMenuActive &&
+								    FindPlayerPed() && !CPad::GetPad(0)->ArePlayerControlsDisabled()) {
+									diagnosticPlayerReady = true;
+									RE3DiagnosticPlayerReady();
+								}
+#endif
+							}
 						}
 						break;
 					}

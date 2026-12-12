@@ -140,6 +140,8 @@ static Uint32 start, play_delay;
 static const struct RouteEvent *play;
 static size_t rain_count, count;
 static int route_on_poll;
+static int player_ready;
+static Uint32 player_delay;
 
 static void start_route(void)
 {
@@ -160,6 +162,9 @@ static void advance_route(void)
     if (event_index == count)
         return;
     const size_t play_start = SDL_arraysize(intro) + rain_count;
+    const int gameplay_event = event_index >= SDL_arraysize(intro);
+    if (route_on_poll && gameplay_event && !player_ready)
+        return;
     struct RouteEvent next;
     if (event_index < SDL_arraysize(intro)) {
         next = intro[event_index];
@@ -170,7 +175,9 @@ static void advance_route(void)
     } else {
         next = play[event_index - play_start];
     }
-    if (SDL_GetTicks() - start < next.ms + (event_index >= play_start ? play_delay : 0))
+    const Uint32 target = next.ms + (event_index >= play_start ? play_delay : 0) +
+        (gameplay_event ? player_delay : 0);
+    if (SDL_GetTicks() - start < target)
         return;
 
     const Uint32 type = next.type;
@@ -189,7 +196,7 @@ static void advance_route(void)
     if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0) {
         const uint64_t when = (uint64_t)ts.tv_sec * UINT64_C(1000000000) + (uint64_t)ts.tv_nsec;
         fprintf(stderr, "# route_event=%zu target_ms=%" PRIu32 " monotonic_ns=%" PRIu64 "\n",
-                event_index, next.ms, when);
+                event_index, target, when);
     }
     ++event_index;
 }
@@ -234,4 +241,17 @@ void RE3DiagnosticFrontendReady(void)
         route_on_poll = 1;
         fputs("# route_anchor=frontend\n", stderr);
     }
+}
+
+void RE3DiagnosticPlayerReady(void)
+{
+    if (!route_on_poll || player_ready)
+        return;
+
+    const Uint32 earliest = SDL_GetTicks() - start + 400;
+    const Uint32 first = rain_count ? 21000 : play[0].ms + play_delay;
+    if (earliest > first)
+        player_delay = earliest - first;
+    player_ready = 1;
+    fprintf(stderr, "# route_anchor=player_control delay_ms=%" PRIu32 "\n", player_delay);
 }
