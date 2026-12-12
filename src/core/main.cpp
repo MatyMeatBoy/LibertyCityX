@@ -72,6 +72,7 @@
 #include "custompipes.h"
 #include "screendroplets.h"
 #include "MemoryHeap.h"
+#include "FrameProbe.h"
 #ifdef USE_OUR_VERSIONING
 #include "GitSHA1.h"
 #endif
@@ -1573,6 +1574,9 @@ Render2dStuffAfterFade(void)
 void
 Idle(void *arg)
 {
+#ifdef __linux__
+	FrameProbe probe;
+#endif
 #ifdef ASPECT_RATIO_SCALE
 	CDraw::SetAspectRatio(CDraw::FindAspectRatio());
 #endif
@@ -1597,7 +1601,13 @@ Idle(void *arg)
 		PUSH_MEMID(MEMID_GAME_PROCESS);
 		CPointLights::InitPerFrame();
 		tbStartTimer(0, "CGame::Process");
+#ifdef __linux__
+		probe.BeginGame();
+#endif
 		CGame::Process();
+#ifdef __linux__
+		probe.EndGame();
+#endif
 		tbEndTimer("CGame::Process");
 		POP_MEMID();
 
@@ -1614,13 +1624,22 @@ Idle(void *arg)
 	CPointLights::InitPerFrame();
 
 	tbStartTimer(0, "CGame::Process");
+#ifdef __linux__
+	probe.BeginGame();
+#endif
 	CGame::Process();
+#ifdef __linux__
+	probe.EndGame();
+#endif
 	tbEndTimer("CGame::Process");
 	POP_MEMID();
 
 	tbStartTimer(0, "DMAudio.Service");
 	DMAudio.Service();
 	tbEndTimer("DMAudio.Service");
+#endif
+#ifdef __linux__
+	probe.EndAudio();
 #endif
 
 	if(CGame::bDemoMode && CTimer::GetTimeInMilliseconds() > (3*60 + 30)*1000 && !CCutsceneMgr::IsCutsceneProcessing()){
@@ -1761,7 +1780,13 @@ Idle(void *arg)
 	if (gbShowTimebars)
 		tbDisplay();
 
+#ifdef __linux__
+	probe.BeginPresent();
+#endif
 	DoRWStuffEndOfFrame();
+#ifdef __linux__
+	probe.EndPresent();
+#endif
 
 	POP_MEMID();	// MEMID_RENDER
 

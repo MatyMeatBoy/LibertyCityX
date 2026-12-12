@@ -1,0 +1,171 @@
+#include "common.h"
+
+#ifdef __linux__
+#include "FrameProbe.h"
+#include "Camera.h"
+#include "CutsceneMgr.h"
+#include "Frontend.h"
+#include "Pad.h"
+#include "PlayerInfo.h"
+#include "PlayerPed.h"
+#include "Script.h"
+#include "Timer.h"
+#include "Vehicle.h"
+#include "skeleton.h"
+
+#include <inttypes.h>
+#include <time.h>
+#include <vector>
+
+namespace {
+constexpr size_t Capacity = 18000;
+
+uint64 Now()
+{
+	timespec ts = {};
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return uint64(ts.tv_sec) * 1000000000 + uint64(ts.tv_nsec);
+}
+
+struct Sample {
+	uint64 begin, game, audio, render, present, end;
+	uint32 gameMs, frame, logical, missionStepMs;
+	float stepMs;
+	bool paused, menu, cutscene, controls, mission, hasPlayer;
+	int vehicle;
+	CVector player{0, 0, 0};
+	CVector facing{0, 0, 0};
+	CVector camera;
+};
+
+struct Trace {
+	const char *path = getenv("RE3_FRAME_TRACE");
+	std::vector<Sample> samples;
+	size_t rejected = 0;
+
+	Trace()
+	{
+		if (!path || !*path)
+			return;
+		samples.reserve(Capacity);
+		// Keep the ordinary cap unless the diagnostic explicitly requests 60.
+		const char *cap = getenv("RE3_TEST_CAP");
+		if (cap && strcmp(cap, "60") == 0 && CMenuManager::m_PrefsFrameLimiter)
+			RsGlobal.maxFPS = 60;
+	}
+
+	~Trace()
+	{
+		if (samples.empty())
+			return;
+		FILE *file = fopen(path, "wx");
+		if (!file) {
+			perror("RE3_FRAME_TRACE");
+			return;
+		}
+		fprintf(file, "# re3 frame trace v1\n");
+		fprintf(file, "begin_ns,game_ns,audio_ns,render_ns,present_ns,end_ns,game_ms,"
+				"frame,logical,step_ms,mission_step_ms,paused,menu,cutscene,controls,mission,player,vehicle,"
+				"x,y,z,forward_x,forward_y,forward_z,camera_x,camera_y,camera_z\n");
+		for (const Sample &s : samples) {
+			fprintf(file, "%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64
+					",%u,%u,%u,%.4f,%u,%d,%d,%d,%d,%d,%d,%d,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f\n",
+					uint64_t(s.begin), uint64_t(s.game), uint64_t(s.audio), uint64_t(s.render),
+					uint64_t(s.present), uint64_t(s.end), s.gameMs, s.frame, s.logical, s.stepMs, s.missionStepMs,
+					s.paused, s.menu, s.cutscene, s.controls, s.mission, s.hasPlayer, s.vehicle,
+					s.player.x, s.player.y, s.player.z, s.facing.x, s.facing.y, s.facing.z,
+					s.camera.x, s.camera.y, s.camera.z);
+		}
+		fprintf(file, "# samples=%zu rejected=%zu cap=%d\n", samples.size(), rejected, RsGlobal.maxFPS);
+		if (ferror(file))
+			fputs("RE3_FRAME_TRACE: write failed\n", stderr);
+		if (fclose(file) != 0)
+			perror("RE3_FRAME_TRACE");
+	}
+};
+
+Trace &GetTrace()
+{
+	static Trace trace;
+	return trace;
+}
+}
+
+FrameProbe::FrameProbe() : active(GetTrace().samples.capacity() != 0)
+{
+	if (active)
+		beginNs = Now();
+}
+
+void FrameProbe::BeginGame()
+{
+	if (active)
+		gameBeginNs = Now();
+}
+
+void FrameProbe::EndGame()
+{
+	if (active)
+		gameEndNs = Now();
+}
+
+void FrameProbe::EndAudio()
+{
+	if (active && gameEndNs)
+		audioEndNs = Now();
+}
+
+void FrameProbe::BeginPresent()
+{
+	if (active && audioEndNs)
+		presentBeginNs = Now();
+}
+
+void FrameProbe::EndPresent()
+{
+	if (presentBeginNs)
+		presentEndNs = Now();
+}
+
+FrameProbe::~FrameProbe()
+{
+	if (!active)
+		return;
+	const uint64 end = Now();
+	Trace &trace = GetTrace();
+	if (trace.samples.size() == Capacity) {
+		trace.rejected++;
+		return;
+	}
+	Sample s = {};
+	s.begin = beginNs;
+	s.end = end;
+	s.game = gameEndNs ? gameEndNs - gameBeginNs : 0;
+	s.audio = audioEndNs ? audioEndNs - gameEndNs : 0;
+	s.render = presentBeginNs ? presentBeginNs - audioEndNs : 0;
+	s.present = presentEndNs ? presentEndNs - presentBeginNs : 0;
+	s.gameMs = CTimer::GetTimeInMilliseconds();
+	s.frame = CTimer::GetFrameCounter();
+#ifdef FIX_BUGS
+	s.logical = CTimer::GetLogicalFrameCounter();
+#endif
+	s.stepMs = CTimer::GetTimeStepInSeconds() * 1000;
+	s.missionStepMs = CTimer::GetMissionTimeStepInMilliseconds();
+	s.paused = CTimer::GetIsPaused();
+	s.menu = FrontEndMenuManager.m_bMenuActive;
+	s.cutscene = CCutsceneMgr::IsCutsceneProcessing();
+	s.controls = !CPad::GetPad(0)->ArePlayerControlsDisabled();
+	s.mission = CTheScripts::IsPlayerOnAMission();
+	CPed *ped = FindPlayerPed();
+	s.hasPlayer = ped != nil;
+	CVehicle *vehicle = ped ? FindPlayerVehicle() : nil;
+	s.vehicle = vehicle ? vehicle->GetModelIndex() : -1;
+	CEntity *player = vehicle ? static_cast<CEntity *>(vehicle) : static_cast<CEntity *>(ped);
+	if (player) {
+		s.player = player->GetPosition();
+		s.facing = player->GetForward();
+	}
+	s.camera = TheCamera.GetPosition();
+	trace.samples.push_back(s);
+}
+#endif

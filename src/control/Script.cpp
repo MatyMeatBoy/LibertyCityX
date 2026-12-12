@@ -251,7 +251,7 @@ bool CUpsideDownCarCheck::IsCarUpsideDown(CVehicle* pVehicle)
 
 void CUpsideDownCarCheck::UpdateTimers()
 {
-	uint32 timeStep = CTimer::GetTimeStepInMilliseconds();
+	uint32 timeStep = CTimer::GetMissionTimeStepInMilliseconds();
 	for (int i = 0; i < MAX_UPSIDEDOWN_CAR_CHECKS; i++){
 		CVehicle* v = CPools::GetVehiclePool()->GetAt(m_sCars[i].m_nVehicleIndex);
 		if (v){
@@ -641,7 +641,7 @@ void CTheScripts::Process()
 		return;
 	CommandsExecuted = 0;
 	ScriptsUpdated = 0;
-	float timeStep = CTimer::GetTimeStepInMilliseconds();
+	uint32 timeStep = CTimer::GetMissionTimeStepInMilliseconds();
 	UpsideDownCars.UpdateTimers();
 	StuckCars.Process();
 	DrawScriptSpheres();

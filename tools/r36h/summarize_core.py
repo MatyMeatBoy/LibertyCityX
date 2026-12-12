@@ -1,0 +1,120 @@
+#!/usr/bin/env python3
+"""Summarize a contiguous, explicitly chosen window of the engine trace."""
+
+import argparse
+import csv
+import json
+import math
+import re
+from pathlib import Path
+
+
+def read_trace(path):
+    lines = path.read_text(encoding="ascii").splitlines()
+    if len(lines) < 4 or lines[0] != "# re3 frame trace v1":
+        raise ValueError("invalid frame trace header")
+    footer = re.fullmatch(r"# samples=(\d+) rejected=(\d+) cap=(\d+)", lines[-1])
+    if not footer or int(footer[1]) != len(lines) - 3 or int(footer[2]) != 0:
+        raise ValueError("incomplete frame trace or rejected samples")
+    rows = list(csv.DictReader(lines[1:-1], strict=True))
+    for previous, current in zip(rows, rows[1:]):
+        if int(previous["end_ns"]) > int(current["begin_ns"]):
+            raise ValueError("frame callbacks overlap")
+    return rows, int(footer[3])
+
+
+def percentiles_ms(window, column):
+    values = sorted(int(row[column]) for row in window)
+    return {
+        f"p{p}": values[math.ceil(len(values) * p / 100) - 1] / 1_000_000
+        for p in (50, 95, 99)
+    }
+
+
+def player_snapshot(row):
+    return {
+        "position": [float(row[axis]) for axis in ("x", "y", "z")],
+        "heading": [float(row[f"forward_{axis}"]) for axis in ("x", "y", "z")],
+        "camera": [float(row[f"camera_{axis}"]) for axis in ("x", "y", "z")],
+        "mission": bool(int(row["mission"])),
+        "vehicle_model": int(row["vehicle"]),
+    }
+
+
+def summarize(rows, cap, start, duration, require_control):
+    origin = int(rows[0]["begin_ns"])
+    if require_control:
+        first_control = next(
+            (row for row in rows if row["controls"] == "1" and row["player"] == "1"
+             and all(row[field] == "0" for field in ("cutscene", "menu", "paused"))),
+            None,
+        )
+        if first_control is None:
+            raise ValueError("trace never reached player control")
+        origin = int(first_control["begin_ns"])
+    begin = origin + round(start * 1_000_000_000)
+    end = begin + round(duration * 1_000_000_000)
+    if end > int(rows[-1]["end_ns"]):
+        raise ValueError("requested window extends beyond recorded callbacks")
+    window = [row for row in rows if begin <= int(row["begin_ns"]) and int(row["end_ns"]) <= end]
+    if len(window) < 100:
+        raise ValueError("window needs at least 100 complete callbacks for p99")
+    if require_control and any(
+        row["player"] != "1" or row["controls"] != "1"
+        or any(row[field] != "0" for field in ("cutscene", "menu", "paused"))
+        for row in window
+    ):
+        raise ValueError("player control was interrupted during the window")
+
+    first, last = window[0], window[-1]
+    wall_s = (int(last["end_ns"]) - int(first["end_ns"])) / 1_000_000_000
+    game_ms = int(last["game_ms"]) - int(first["game_ms"])
+    engine_frames = int(last["frame"]) - int(first["frame"])
+    logical_frames = int(last["logical"]) - int(first["logical"])
+    if wall_s <= 0 or game_ms < 0 or engine_frames < 0 or logical_frames < 0:
+        raise ValueError("clock or frame counter reset inside the window")
+
+    game = [row for row in window[1:] if int(row["game_ns"]) > 0]
+    phase_ms = sum(float(row["step_ms"]) for row in game)
+    script_ms = sum(int(float(row["step_ms"])) for row in game)
+    report = {
+        "configured_cap": cap,
+        "window_monotonic_ns": [begin, end],
+        "wall_s_between_callbacks": wall_s,
+        "game_clock_ms": game_ms,
+        "engine_frames": engine_frames,
+        "reported_logical_frames": logical_frames,
+        "game_callbacks": len(game),
+        "measured_step_ms": phase_ms,
+        "estimated_truncated_step_ms": script_ms,
+        "phase_ms": {
+            name: percentiles_ms(window, name + "_ns")
+            for name in ("game", "audio", "render", "present")
+        },
+        "start": player_snapshot(first),
+        "end": player_snapshot(last),
+    }
+    if "mission_step_ms" in first:
+        report["mission_clock_step_ms"] = sum(int(row["mission_step_ms"]) for row in game)
+    return report
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("trace", type=Path)
+    parser.add_argument("--start", type=float, default=0)
+    parser.add_argument("--duration", type=float, required=True)
+    parser.add_argument("--after-control", action="store_true",
+                        help="align to first controllable frame and require continuous control")
+    args = parser.parse_args()
+    if not all(map(math.isfinite, (args.start, args.duration))) or args.start < 0 or args.duration <= 0:
+        parser.error("expected nonnegative start and positive finite duration")
+    try:
+        rows, cap = read_trace(args.trace)
+        print(json.dumps(summarize(rows, cap, args.start, args.duration, args.after_control), indent=2))
+    except (OSError, ValueError, TypeError, IndexError, KeyError, csv.Error) as error:
+        parser.error(str(error))
+
+
+if __name__ == "__main__":
+    main()

@@ -4,6 +4,7 @@
 
 #include "DMAudio.h"
 #include "Record.h"
+#include "Replay.h"
 #include "Timer.h"
 
 uint32 CTimer::m_snTimeInMilliseconds;
@@ -19,6 +20,7 @@ bool  CTimer::m_CodePause;
 #ifdef FIX_BUGS
 uint32 CTimer::m_LogicalFrameCounter;
 uint32 CTimer::m_LogicalFramesPassed;
+static uint32 missionFrameTimeMs;
 #endif
 
 uint32 _nCyclesPerMS = 1;
@@ -52,6 +54,7 @@ void CTimer::Initialise(void)
 #ifdef FIX_BUGS
 	m_LogicalFrameCounter = 0;
 	m_LogicalFramesPassed = 0;
+	missionFrameTimeMs = 0;
 #endif
 	
 #ifdef _WIN32
@@ -169,7 +172,8 @@ void CTimer::Update(void)
 		ms_fTimeStep = 1.0f;
 		m_snTimeInMilliseconds = m_snPreviousTimeInMilliseconds + 16;
 	}
-  
+
+	missionFrameTimeMs = m_snTimeInMilliseconds - m_snPreviousTimeInMilliseconds;
 	m_FrameCounter++;
 }
 #else
@@ -325,5 +329,16 @@ void CTimer::EndUserPause(void)
 uint32 CTimer::GetCyclesPerFrame()
 {
 	return 20;
+}
+
+uint32 CTimer::GetMissionTimeStepInMilliseconds()
+{
+#ifdef FIX_BUGS
+	// Preserve the elapsed clock value if a load calls Stop mid-frame.
+	if (!CRecordDataForGame::IsPlayingBack() && !CRecordDataForChase::IsRecording() &&
+	    !CReplay::IsPlayingBack())
+		return missionFrameTimeMs;
+#endif
+	return GetTimeStepInMilliseconds();
 }
 

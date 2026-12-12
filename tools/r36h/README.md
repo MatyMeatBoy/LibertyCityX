@@ -57,3 +57,24 @@ Con los datos del usuario y el overlay del paquete en una copia de trabajo, el b
 Al comenzar una partida faltaba `splash1.txd` y el cargador lo abría de nuevo en un bucle. La ruta de pantallas de carga intenta abrir el archivo una vez y, si falta, mantiene la imagen precargada. También se observó un bloqueo en `CdStreamSync` después de un cierre abrupto y con semáforos nombrados de la prueba anterior. El build de Linux usa los semáforos privados que ya tenía el port para Switch.
 
 Con los tres ajustes, la prueba automatizada por SDL alcanzó `GS_PLAYING_GAME`, inició la secuencia de apertura y salió normalmente en WSL con SDL2 y GLES por software. La sonda registró 1.327 swaps durante todo el arranque, menú y secuencia, sin pérdida de muestras. Los dos hooks de la sonda también se probaron en AArch64 con QEMU y el sysroot de PortMaster. Quedan pendientes el recorrido jugable, la referencia del paquete en la R36H y el contraste a 30/60 con audio físico, mando y progreso.
+
+## Comparación de cadencia en el build Linux
+
+`RE3_FRAME_TRACE` escribe una traza de `Idle` al cerrar normalmente. Registra procesamiento de juego, audio, preparación y dibujo, retorno de presentación, reloj del juego, controles, misión, pose del jugador y posición de la cámara. Los tiempos absolutos de `CLOCK_MONOTONIC` se pueden alinear con la sonda externa de swap. `RE3_TEST_CAP=60` cambia el tope sólo en una ejecución con esta traza habilitada y limitador activo. Usar el mismo perfil inicial, opciones y entrada en ambas pasadas.
+
+```sh
+cc -shared -fPIC -O2 -Wall -Wextra -Werror tools/r36h/portland_start.c \
+  -o /tmp/re3-portland-start.so -ldl -lSDL2
+python3 tools/r36h/summarize_core.py /ruta/privada/core.csv --duration 10 --after-control
+```
+
+El controlador de diagnóstico de PC se añade al final de `LD_PRELOAD` tras la sonda de swap. Inicia una partida nueva y recorre a pie el punto de control inicial de Portland con una secuencia SDL2. Las marcas de envío quedan en stderr. Comprobar que ambas pasadas alcanzaron control efectivo y comparar posición, rumbo, cámara y misión antes de atribuir diferencias al cap. Esta prueba usa perfiles nuevos y un renderizador por software en WSL. La confirmación del mando físico, el ritmo de audio y el backend Mali requiere consola.
+
+La ventana de diez segundos se alineó al primer cuadro con control del jugador. Ambas pasadas de la candidata partieron de la misma posición, rumbo, cámara y estado de misión. Los puntos finales quedaron a 0,215 m entre sí. El tramo es a pie y conserva variación de cadencia e instantes de entrada.
+
+| Tope solicitado | Swaps/s | p95 / p99 / peor intervalo | Pasos de juego / contador lógico | Avance del reloj / suma del nuevo paso de misión |
+| --- | ---: | --- | --- | --- |
+| 30 | 29,51 | 36,60 / 39,33 / 40,84 ms | 294 / 300 | 9.997 / 9.997 ms |
+| 60 | 50,68 | 25,21 / 29,93 / 44,48 ms | 505 / 299 | 9.974 / 9.974 ms |
+
+En la pasada de referencia anterior a la corrección, con tope de 60, el juego avanzó 10.051 ms y sumar los pasos truncados por cuadro dio aproximadamente 9.801 ms. Los temporizadores de los scripts, el reloj visible de misión y el contador de vuelco de misión consumen ahora el avance entero del reloj del juego. El motor conserva la fracción entre cuadros y captura el avance antes de que una carga pueda llamar a `CTimer::Stop`. Las rutas de reproducción y grabación de persecución conservan su paso anterior. El tope de 60 sigue siendo diagnóstico.
