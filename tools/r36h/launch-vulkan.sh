@@ -3,8 +3,13 @@
 set -o pipefail
 
 ports_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd) || exit 1
+roms_dir=${ports_dir%/*}
+if ! mountpoint -q "$roms_dir"; then
+    printf 'Game storage is not mounted at %s\n' "$roms_dir" >&2
+    exit 1
+fi
 app_dir=$ports_dir/gta3
-game_dir=${ports_dir%/*}/ports-datos/gta3
+game_dir=$roms_dir/ports-datos/gta3
 engine=$app_dir/re3
 shaders=$app_dir/vulkan-shaders
 drm=/usr/local/bin/drm-refresh
