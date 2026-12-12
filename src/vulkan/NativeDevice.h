@@ -8,6 +8,7 @@ struct EngineOpenParams;
 namespace re3 {
 namespace vulkan {
 
+bool NativeDeviceActive();
 int RunNativeDeviceProbe(rw::EngineOpenParams &parameters);
 
 }

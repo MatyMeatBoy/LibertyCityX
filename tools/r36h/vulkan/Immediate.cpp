@@ -1,5 +1,7 @@
 #include "Immediate.h"
 
+#include <algorithm>
+
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
@@ -65,6 +67,8 @@ Immediate::~Immediate()
         vkDestroyPipeline(device, pipeline, nullptr);
     if (layout)
         vkDestroyPipelineLayout(device, layout, nullptr);
+    if (livePool)
+        vkDestroyDescriptorPool(device, livePool, nullptr);
     if (descriptorPool)
         vkDestroyDescriptorPool(device, descriptorPool, nullptr);
     if (descriptorLayout)
@@ -78,10 +82,11 @@ Immediate::~Immediate()
 }
 
 bool Immediate::Open(const char *vertexSpv, const char *fragmentSpv, bool depthTest,
-                     const std::vector<ImmediateTexture> &sources, bool spatial, const float *matrices)
+                     const std::vector<ImmediateTexture> &sources, bool spatial, const float *matrices,
+                     bool liveTextures)
 {
     return sources.size() <= 64 && CreateBuffers() && CreateTextures(sources) &&
-           CreateDescriptors(spatial, matrices) && CreatePipeline(vertexSpv, fragmentSpv, depthTest, spatial);
+           CreateDescriptors(spatial, matrices, liveTextures) && CreatePipeline(vertexSpv, fragmentSpv, depthTest, spatial);
 }
 
 bool Immediate::CreateBuffers()
@@ -165,7 +170,7 @@ bool Immediate::CreateTextures(const std::vector<ImmediateTexture> &sources)
     return success;
 }
 
-bool Immediate::CreateDescriptors(bool spatial, const float *matrices)
+bool Immediate::CreateDescriptors(bool spatial, const float *matrices, bool liveTextures)
 {
     const auto device = panel.Device();
     const VkDescriptorSetLayoutBinding bindings[] = {
@@ -199,17 +204,20 @@ bool Immediate::CreateDescriptors(bool spatial, const float *matrices)
     vkGetPhysicalDeviceProperties(panel.PhysicalDevice(), &gpu);
     if (UniformStart % gpu.limits.minUniformBufferOffsetAlignment != 0)
         return false;
-    const VkDescriptorBufferInfo uniformInfo{buffer, UniformStart, sizeof(ImmediateUniforms)};
-    for (size_t i = 0; i < textures.size(); ++i) {
-        const auto set = materialSets[i];
-        const auto imageInfo = textures[i]->Descriptor();
-        VkWriteDescriptorSet writes[] = {
-            {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 0, 0, 1,
-             VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, &uniformInfo, nullptr},
-            {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 1, 0, 1,
-             VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &imageInfo, nullptr, nullptr},
+    for (size_t i = 0; i < textures.size(); ++i)
+        WriteDescriptor(materialSets[i], textures[i]->Descriptor());
+
+    if (liveTextures) {
+        constexpr uint32_t capacity = 1024;
+        const VkDescriptorPoolSize liveSizes[] = {
+            {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, capacity},
+            {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, capacity}
         };
-        vkUpdateDescriptorSets(device, 2, writes, 0, nullptr);
+        poolInfo.maxSets = capacity;
+        poolInfo.pPoolSizes = liveSizes;
+        if (!Check(vkCreateDescriptorPool(device, &poolInfo, nullptr, &livePool), "live Im2D descriptor pool"))
+            return false;
+        liveMaterials.reserve(capacity);
     }
     const auto extent = panel.Extent();
     ImmediateUniforms uniforms{};
@@ -228,6 +236,18 @@ bool Immediate::CreateDescriptors(bool spatial, const float *matrices)
     uniforms.transform[3] = 1.0f;
     std::memcpy(static_cast<unsigned char *>(mapped) + UniformStart, &uniforms, sizeof(uniforms));
     return true;
+}
+
+void Immediate::WriteDescriptor(VkDescriptorSet set, const VkDescriptorImageInfo &image)
+{
+    const VkDescriptorBufferInfo uniformInfo{buffer, UniformStart, sizeof(ImmediateUniforms)};
+    const VkWriteDescriptorSet writes[] = {
+        {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 0, 0, 1,
+         VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, &uniformInfo, nullptr},
+        {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 1, 0, 1,
+         VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &image, nullptr, nullptr},
+    };
+    vkUpdateDescriptorSets(panel.Device(), 2, writes, 0, nullptr);
 }
 
 bool Immediate::CreatePipeline(const char *vertexSpv, const char *fragmentSpv, bool depthTest, bool spatial)
@@ -319,10 +339,12 @@ bool Immediate::CreatePipeline(const char *vertexSpv, const char *fragmentSpv, b
     return success;
 }
 
-void Immediate::BeginFrame()
+bool Immediate::BeginFrame()
 {
     usedVertices = 0;
     usedIndices = 0;
+    liveMaterials.clear();
+    return !livePool || Check(vkResetDescriptorPool(panel.Device(), livePool, 0), "reset live Im2D descriptors");
 }
 
 void Immediate::SetCamera(const float *projectionAndView)
@@ -346,7 +368,7 @@ void Immediate::BeginDraws(VkCommandBuffer target)
     vkCmdBindPipeline(target, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
     vkCmdBindVertexBuffers(target, 0, 1, &buffer, &vertexOffset);
     vkCmdBindIndexBuffer(target, buffer, IndexStart, VK_INDEX_TYPE_UINT16);
-    boundMaterial = size_t(-1);
+    boundSet = VK_NULL_HANDLE;
 }
 
 bool Immediate::SampleColor(VkOffset2D sample)
@@ -392,12 +414,40 @@ bool Immediate::Upload(const ImmediateVertex *vertices, uint32_t vertexCount,
 
 bool Immediate::Draw(const Range &range, size_t material)
 {
-    if (material >= textures.size())
+    return material < materialSets.size() && DrawWithSet(range, materialSets[material]);
+}
+
+bool Immediate::DrawTextured(const ImmediateVertex *vertices, uint32_t vertexCount, const uint16_t *indices,
+                             uint32_t indexCount, const VkDescriptorImageInfo &image)
+{
+    if (!livePool || !image.imageView || !image.sampler)
         return false;
-    if (boundMaterial != material) {
-        vkCmdBindDescriptorSets(drawCommands, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1,
-                                &materialSets[material], 0, nullptr);
-        boundMaterial = material;
+    Range range{};
+    if (!Upload(vertices, vertexCount, indices, indexCount, range))
+        return false;
+    const auto existing = std::find_if(liveMaterials.begin(), liveMaterials.end(), [&](const LiveMaterial &entry) {
+        return entry.image.imageView == image.imageView && entry.image.sampler == image.sampler &&
+               entry.image.imageLayout == image.imageLayout;
+    });
+    if (existing != liveMaterials.end())
+        return DrawWithSet(range, existing->set);
+    VkDescriptorSetAllocateInfo info{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+    info.descriptorPool = livePool;
+    info.descriptorSetCount = 1;
+    info.pSetLayouts = &descriptorLayout;
+    VkDescriptorSet set;
+    if (!Check(vkAllocateDescriptorSets(panel.Device(), &info, &set), "allocate live Im2D descriptor"))
+        return false;
+    WriteDescriptor(set, image);
+    liveMaterials.push_back({image, set});
+    return DrawWithSet(range, set);
+}
+
+bool Immediate::DrawWithSet(const Range &range, VkDescriptorSet set)
+{
+    if (boundSet != set) {
+        vkCmdBindDescriptorSets(drawCommands, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &set, 0, nullptr);
+        boundSet = set;
     }
     vkCmdDrawIndexed(drawCommands, range.indexCount, 1,
                      uint32_t((range.indexOffset - IndexStart) / sizeof(uint16_t)),

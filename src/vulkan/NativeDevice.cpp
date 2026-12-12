@@ -33,6 +33,7 @@ struct DeviceContext {
     bool rendering = false;
     bool failed = false;
     unsigned presented = 0;
+    unsigned texturedIm2D = 0;
 };
 
 DeviceContext context;
@@ -69,6 +70,9 @@ int System(rw::DeviceReq request, void *argument, rw::int32 index)
         context.gameWindow = parameters.window;
         context.title = parameters.windowtitle ? parameters.windowtitle : "Grand Theft Auto III";
         context.states = {};
+        context.states[rw::TEXTUREFILTER] = reinterpret_cast<void *>(rw::Texture::NEAREST);
+        context.states[rw::TEXTUREADDRESSU] = reinterpret_cast<void *>(rw::Texture::WRAP);
+        context.states[rw::TEXTUREADDRESSV] = reinterpret_cast<void *>(rw::Texture::WRAP);
         context.states[rw::ZTESTENABLE] = reinterpret_cast<void *>(1);
         context.states[rw::ZWRITEENABLE] = reinterpret_cast<void *>(1);
         context.states[rw::CULLMODE] = reinterpret_cast<void *>(rw::CULLNONE);
@@ -79,6 +83,7 @@ int System(rw::DeviceReq request, void *argument, rw::int32 index)
         context.states[rw::GSALPHATESTREF] = reinterpret_cast<void *>(128);
         context.failed = false;
         context.presented = 0;
+        context.texturedIm2D = 0;
         if (SDL_InitSubSystem(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER) != 0) {
             Fail(SDL_GetError());
             return 0;
@@ -160,8 +165,8 @@ void ClearCamera(rw::Camera *camera, rw::RGBA *color, rw::uint32 flags)
         Fail("frame acquisition failed");
         return;
     }
-    if (context.immediate)
-        context.immediate->BeginFrame();
+    if (context.immediate && !context.immediate->BeginFrame())
+        Fail("could not reset Im2D state for the new frame");
     BeginNativeWorldFrame();
     SetNativeWorldCamera(camera);
     if (UploadNativeRasters(panel.PhysicalDevice(), panel.Device(), panel.Commands()) != VK_SUCCESS)
@@ -206,22 +211,29 @@ void ShowRaster(rw::Raster *, rw::uint32)
 
 void SetState(rw::int32 state, void *value)
 {
+    if (state == rw::TEXTUREADDRESS) {
+        context.states[rw::TEXTUREADDRESSU] = value;
+        context.states[rw::TEXTUREADDRESSV] = value;
+    }
     if (state >= 0 && size_t(state) < context.states.size())
         context.states[size_t(state)] = value;
 }
 
 void *GetState(rw::int32 state)
 {
+    if (state == rw::TEXTUREADDRESS)
+        return context.states[rw::TEXTUREADDRESSU] == context.states[rw::TEXTUREADDRESSV] ?
+            context.states[rw::TEXTUREADDRESSU] : nullptr;
     return state >= 0 && size_t(state) < context.states.size() ? context.states[size_t(state)] : nullptr;
 }
 
 void DrawIndexed(rw::PrimitiveType primitive, void *vertices, rw::int32 vertexCount,
                  void *indices, rw::int32 indexCount)
 {
-    if (GetState(rw::TEXTURERASTER) || !context.rendering || !context.immediate ||
+    if (context.failed || !context.rendering || !context.immediate ||
         !vertices || !indices || vertexCount <= 0 || indexCount < 3 ||
         vertexCount > std::numeric_limits<uint16_t>::max()) {
-        Fail("this Im2D path requires an untextured triangle mesh in an active camera");
+        Fail("this Im2D path requires a triangle mesh in an active camera");
         return;
     }
     const auto *input = static_cast<const uint16_t *>(indices);
@@ -250,8 +262,23 @@ void DrawIndexed(rw::PrimitiveType primitive, void *vertices, rw::int32 vertexCo
     std::vector<ImmediateVertex> gpuVertices(static_cast<size_t>(vertexCount));
     std::memcpy(gpuVertices.data(), vertices, gpuVertices.size() * sizeof(ImmediateVertex));
     context.immediate->BeginDraws(context.panel->Commands());
-    if (!context.immediate->Draw(gpuVertices.data(), uint32_t(vertexCount), input, uint32_t(indexCount)))
-        Fail("immediate draw exceeded the frame buffer");
+    auto *raster = static_cast<rw::Raster *>(GetState(rw::TEXTURERASTER));
+    if (!raster) {
+        if (!context.immediate->Draw(gpuVertices.data(), uint32_t(vertexCount), input, uint32_t(indexCount)))
+            Fail("Im2D draw exceeded the frame buffer");
+        return;
+    }
+    const auto filter = uint32_t(reinterpret_cast<uintptr_t>(GetState(rw::TEXTUREFILTER))) & 0xff;
+    const auto addressU = uint32_t(reinterpret_cast<uintptr_t>(GetState(rw::TEXTUREADDRESSU))) & 0xf;
+    const auto addressV = uint32_t(reinterpret_cast<uintptr_t>(GetState(rw::TEXTUREADDRESSV))) & 0xf;
+    VkDescriptorImageInfo image{};
+    bool alpha = false;
+    if (!ResolveNativeRaster(raster, filter | (addressU << 8) | (addressV << 12), image, alpha) ||
+        !context.immediate->DrawTextured(gpuVertices.data(), uint32_t(vertexCount), input, uint32_t(indexCount), image)) {
+        Fail("could not record the textured Im2D draw");
+        return;
+    }
+    ++context.texturedIm2D;
 }
 
 void DrawPrimitive(rw::PrimitiveType primitive, void *vertices, rw::int32 vertexCount)
@@ -338,6 +365,11 @@ rw::Device nativeDevice = {
 
 }
 
+bool NativeDeviceActive()
+{
+    return context.panel && context.panel->Device();
+}
+
 int RunNativeDeviceProbe(rw::EngineOpenParams &parameters)
 {
     if (!rw::Engine::init())
@@ -365,7 +397,7 @@ int RunNativeDeviceProbe(rw::EngineOpenParams &parameters)
         const char *shaderOverride = std::getenv("RE3_VK_SHADER_DIR");
         const std::string shaderDir = shaderOverride && *shaderOverride ? shaderOverride : RE3_VK_SHADER_DIR;
         if (!context.immediate->Open((shaderDir + "/im2d.vert.spv").c_str(),
-                                     (shaderDir + "/im2d.frag.spv").c_str(), true))
+                                     (shaderDir + "/im2d.frag.spv").c_str(), true, {}, false, nullptr, true))
             Fail("could not load the Im2D SPIR-V shaders");
         rw::gl3::Im2DVertex vertices[3]{};
         constexpr float x[] = {320.0f, 450.0f, 190.0f};
@@ -378,6 +410,8 @@ int RunNativeDeviceProbe(rw::EngineOpenParams &parameters)
             vertices[i].g = 195;
             vertices[i].b = 220;
             vertices[i].a = 255;
+            vertices[i].u = i == 1 ? 1.0f : 0.0f;
+            vertices[i].v = i == 0 ? 0.0f : 1.0f;
         }
         uint16_t indices[] = {0, 1, 2};
         SDL_GameController *controller = nullptr;
@@ -397,14 +431,17 @@ int RunNativeDeviceProbe(rw::EngineOpenParams &parameters)
             camera->beginUpdate();
             if (!context.failed)
                 atomic->render();
+            if (!context.failed && (i & 1))
+                SetState(rw::TEXTURERASTER, atomic->geometry->matList.materials[0]->texture->raster);
             rw::im2d::RenderIndexedPrimitive(rw::PRIMTYPETRILIST, vertices, 3, indices, 3);
+            SetState(rw::TEXTURERASTER, nullptr);
             camera->endUpdate();
             camera->showRaster(0);
         }
         const auto counts = GetNativeWorldProbeStats();
-        std::printf("Live RenderWare Vulkan draw counters: mesh=%u textured=%u\n",
-                    unsigned(counts.meshDraws), unsigned(counts.texturedDraws));
-        if (!context.failed && (counts.meshDraws == 0 || counts.texturedDraws == 0))
+        std::printf("Live RenderWare Vulkan draw counters: mesh=%u textured=%u im2d-textured=%u\n",
+                    unsigned(counts.meshDraws), unsigned(counts.texturedDraws), context.texturedIm2D);
+        if (!context.failed && (counts.meshDraws == 0 || counts.texturedDraws == 0 || context.texturedIm2D == 0))
             Fail("the final frame did not record a textured world draw");
         if (controller)
             SDL_GameControllerClose(controller);

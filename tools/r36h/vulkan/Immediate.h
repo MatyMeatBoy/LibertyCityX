@@ -33,8 +33,8 @@ public:
 
     bool Open(const char *vertexSpv, const char *fragmentSpv, bool depthTest = false,
               const std::vector<ImmediateTexture> &sources = {},
-              bool spatial = false, const float *matrices = nullptr);
-    void BeginFrame();
+              bool spatial = false, const float *matrices = nullptr, bool liveTextures = false);
+    bool BeginFrame();
     void BeginDraws(VkCommandBuffer target);
     void SetCamera(const float *projectionAndView);
     void SetWorld(const float *world);
@@ -43,13 +43,17 @@ public:
     bool Draw(const Range &range, size_t material = 0);
     bool Draw(const ImmediateVertex *vertices, uint32_t vertexCount, const uint16_t *indices,
               uint32_t indexCount, size_t material = 0);
+    bool DrawTextured(const ImmediateVertex *vertices, uint32_t vertexCount, const uint16_t *indices,
+                      uint32_t indexCount, const VkDescriptorImageInfo &image);
     bool SampleColor(VkOffset2D sample);
     bool PrintColorSamples(VkOffset2D sample) const;
 
 private:
     bool CreateBuffers();
     bool CreateTextures(const std::vector<ImmediateTexture> &sources);
-    bool CreateDescriptors(bool spatial, const float *matrices);
+    bool CreateDescriptors(bool spatial, const float *matrices, bool liveTextures);
+    void WriteDescriptor(VkDescriptorSet set, const VkDescriptorImageInfo &image);
+    bool DrawWithSet(const Range &range, VkDescriptorSet set);
     bool CreatePipeline(const char *vertexSpv, const char *fragmentSpv, bool depthTest, bool spatial);
 
     Panel &panel;
@@ -60,11 +64,17 @@ private:
     std::vector<VkDescriptorSet> materialSets;
     VkDescriptorSetLayout descriptorLayout = VK_NULL_HANDLE;
     VkDescriptorPool descriptorPool = VK_NULL_HANDLE;
+    struct LiveMaterial {
+        VkDescriptorImageInfo image;
+        VkDescriptorSet set;
+    };
+    std::vector<LiveMaterial> liveMaterials;
+    VkDescriptorPool livePool = VK_NULL_HANDLE;
     VkPipelineLayout layout = VK_NULL_HANDLE;
     VkPipeline pipeline = VK_NULL_HANDLE;
     uint32_t usedVertices = 0;
     uint32_t usedIndices = 0;
-    size_t boundMaterial = size_t(-1);
+    VkDescriptorSet boundSet = VK_NULL_HANDLE;
     VkCommandBuffer drawCommands = VK_NULL_HANDLE;
 };
 
