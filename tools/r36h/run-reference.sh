@@ -76,12 +76,17 @@ sha256sum "$game/$exe" "$game/re3.ini" > "$result/inputs.sha256"
 printf 'binary=%s\n' "$exe" > "$result/backend.txt"
 
 preload="$probes/swap_trace.so:$probes/gl_trace.so"
+capture_path=
 if [ "${RE3_REFERENCE_ROUTE:-}" = drive ]; then
     if [ "$exe" != re3 ] || [ ! -r "$probes/portland_start.so" ]; then
         printf '%s\n' 'The recorded driving input requires the SDL2 build and portland_start.so.' >&2
         exit 1
     fi
     preload="$preload:$probes/portland_start.so"
+    if [ "${RE3_REFERENCE_CAPTURE:-}" = 1 ]; then
+        capture_path="$result/route.ppm"
+        printf 'capture=enabled\n' >> "$result/backend.txt"
+    fi
 fi
 
 snapshot_display()
@@ -98,6 +103,7 @@ display_watch=$!
 env HOME="$profile/home" XDG_DATA_HOME="$profile/home" XDG_CONFIG_HOME="$profile/home" \
     LD_LIBRARY_PATH="$libdir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" LD_PRELOAD="$preload" \
     RE3_SWAP_TRACE="$result/swap.csv" RE3_GL_TRACE="$result/gl.csv" RE3_PORTLAND_DRIVE=1 \
+    RE3_CAPTURE_PATH="$capture_path" \
     timeout -k 3s 65s "$game/$exe" > "$result/game.log" 2>&1
 
 # A normal close flushes both probes.

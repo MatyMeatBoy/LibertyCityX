@@ -37,6 +37,58 @@ static const struct RouteEvent drive[] = {
     {30000, 0, SDL_QUIT},
 };
 
+static void capture(SDL_Window *window, const char *path)
+{
+    enum { PACK_ALIGNMENT = 0x0d05, RGBA = 0x1908, UNSIGNED_BYTE = 0x1401 };
+    void (*read_pixels)(int, int, int, int, unsigned, unsigned, void *) =
+        (__typeof__(read_pixels))SDL_GL_GetProcAddress("glReadPixels");
+    void (*get_integer)(unsigned, int *) =
+        (__typeof__(get_integer))SDL_GL_GetProcAddress("glGetIntegerv");
+    void (*pixel_store)(unsigned, int) =
+        (__typeof__(pixel_store))SDL_GL_GetProcAddress("glPixelStorei");
+    int w = 0, h = 0;
+    SDL_GL_GetDrawableSize(window, &w, &h);
+    if (!read_pixels || !get_integer || !pixel_store || w < 1 || h < 1 || w > 4096 || h > 4096) {
+        fputs("portland_start: no supported drawable for capture\n", stderr);
+        return;
+    }
+
+    unsigned char *rgba = calloc((size_t)w * (size_t)h, 4);
+    if (!rgba) {
+        perror("portland_start: calloc");
+        return;
+    }
+    FILE *out = fopen(path, "wx");
+    if (!out) {
+        perror("portland_start: capture");
+        free(rgba);
+        return;
+    }
+
+    int pack = 4;
+    get_integer(PACK_ALIGNMENT, &pack);
+    pixel_store(PACK_ALIGNMENT, 1);
+    read_pixels(0, 0, w, h, RGBA, UNSIGNED_BYTE, rgba);
+    pixel_store(PACK_ALIGNMENT, pack);
+    const int step_x = (w + 319) / 320;
+    const int step_y = (h + 239) / 240;
+    fprintf(out, "P6\n%d %d\n255\n", (w + step_x - 1) / step_x, (h + step_y - 1) / step_y);
+    unsigned char row[320 * 3];
+    for (int y = h - 1; y >= 0; y -= step_y) {
+        size_t bytes = 0;
+        for (int x = 0; x < w; x += step_x) {
+            const unsigned char *p = rgba + ((size_t)y * (size_t)w + (size_t)x) * 4;
+            row[bytes++] = p[0];
+            row[bytes++] = p[1];
+            row[bytes++] = p[2];
+        }
+        fwrite(row, 1, bytes, out);
+    }
+    free(rgba);
+    if (fclose(out) != 0)
+        perror("portland_start: write capture");
+}
+
 void SDL_GL_SwapWindow(SDL_Window *window)
 {
     static void (*swap)(SDL_Window *);
@@ -44,6 +96,7 @@ void SDL_GL_SwapWindow(SDL_Window *window)
     static Uint32 start;
     static const struct RouteEvent *play;
     static size_t count;
+    static const char *capture_path;
     if (!swap) {
         swap = (void (*)(SDL_Window *))dlsym(RTLD_NEXT, "SDL_GL_SwapWindow");
         if (!swap)
@@ -51,6 +104,11 @@ void SDL_GL_SwapWindow(SDL_Window *window)
         start = SDL_GetTicks();
         play = getenv("RE3_PORTLAND_DRIVE") ? drive : walk;
         count = SDL_arraysize(intro) + (play == drive ? SDL_arraysize(drive) : SDL_arraysize(walk));
+        capture_path = getenv("RE3_CAPTURE_PATH");
+    }
+    if (capture_path && *capture_path && SDL_GetTicks() - start >= 24000) {
+        capture(window, capture_path);
+        capture_path = NULL;
     }
     swap(window);
     if (index == count)
