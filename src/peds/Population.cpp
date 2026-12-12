@@ -418,11 +418,13 @@ CPopulation::FindClosestZoneForCoors(CVector *coors, int *safeZoneOut, eLevelNam
 }
 
 void
-CPopulation::Update()
+CPopulation::Update(bool spawnAmbientPeds)
 {
 	if (!CReplay::IsPlayingBack()) {
 		ManagePopulation();
 		MoveCarsAndPedsOutOfAbandonedZones();
+		if (!spawnAmbientPeds)
+			return;
 		if (m_CountDownToPedsAtStart != 0) {
 			if (--m_CountDownToPedsAtStart == 0)
 				GeneratePedsAtStartOfGame();

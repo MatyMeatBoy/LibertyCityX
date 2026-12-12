@@ -1011,6 +1011,18 @@ void CGame::InitialiseWhenRestarting(void)
 
 void CGame::Process(void) 
 {
+	bool spawnAmbientTraffic = true;
+#ifdef __linux__
+	static const bool isolatedDriving = [] {
+		const char *trace = getenv("RE3_FRAME_TRACE");
+		const char *setting = getenv("RE3_TEST_NO_TRAFFIC");
+		if (!trace || !*trace || !setting || strcmp(setting, "1") != 0)
+			return false;
+		fputs("RE3_FRAME_TRACE: ambient traffic spawning disabled\n", stderr);
+		return true;
+	}();
+	spawnAmbientTraffic = !isolatedDriving;
+#endif
 	CPad::UpdatePads();
 #ifdef USE_CUSTOM_ALLOCATOR
 	ProcessTidyUpMemory();
@@ -1059,9 +1071,9 @@ void CGame::Process(void)
 		CEventList::Update();
 		CParticle::Update();
 		gFireManager.Update();
-		CPopulation::Update();
+		CPopulation::Update(spawnAmbientTraffic);
 		CWeapon::UpdateWeapons();
-		if (!CCutsceneMgr::IsRunning())
+		if (spawnAmbientTraffic && !CCutsceneMgr::IsRunning())
 			CTheCarGenerators::Process();
 		if (!CReplay::IsPlayingBack())
 			CCranes::UpdateCranes();
@@ -1096,8 +1108,10 @@ void CGame::Process(void)
 		if (!CReplay::IsPlayingBack())
 		{
 			PUSH_MEMID(MEMID_CARS);
-			CCarCtrl::GenerateRandomCars();
-			CRoadBlocks::GenerateRoadBlocks();
+			if (spawnAmbientTraffic) {
+				CCarCtrl::GenerateRandomCars();
+				CRoadBlocks::GenerateRoadBlocks();
+			}
 			CCarCtrl::RemoveDistantCars();
 			POP_MEMID();
 		}

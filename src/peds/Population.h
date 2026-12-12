@@ -63,7 +63,7 @@ public:
 	static CVector RegenerationFront;
 
 	static void Initialise();
-	static void Update(void);
+	static void Update(bool spawnAmbientPeds);
 	static void LoadPedGroups();
 	static void UpdatePedCount(ePedType, bool);
 	static void DealWithZoneChange(eLevelName oldLevel, eLevelName newLevel, bool);
