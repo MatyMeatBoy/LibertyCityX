@@ -32,6 +32,7 @@
 #include "GenericGameStorage.h"
 #include "MemoryCard.h"
 #include "Camera.h"
+#include "skeleton.h"
 
 enum
 {
@@ -1795,7 +1796,16 @@ CCamera::UpdateSoundDistances(void)
 	CEntity *entity;
 	CColPoint colPoint;
 	float f;
-	int n;
+	uint32 n;
+	uint32 frame = CTimer::GetFrameCounter();
+	uint32 framesPassed = 1;
+#ifdef FIX_BUGS
+	// The audio occlusion samples and their interpolation use the same clock.
+	if (RsGlobal.maxFPS >= 60) {
+		frame = CTimer::GetLogicalFrameCounter();
+		framesPassed = CTimer::GetLogicalFramesPassed();
+	}
+#endif
 
 	if((Cams[ActiveCam].Mode == CCam::MODE_1STPERSON ||
 	    Cams[ActiveCam].Mode == CCam::MODE_SNIPER ||
@@ -1813,8 +1823,8 @@ CCamera::UpdateSoundDistances(void)
 		center = GetPosition() + 5.0f*GetForward();
 
 	// check up
-	n = CTimer::GetFrameCounter() % 12;
-	if(n == 0){
+	n = frame % 12;
+	if(n < framesPassed){
 		SoundDistUpAsReadOld = SoundDistUpAsRead;
 		if(CWorld::ProcessVerticalLine(center, center.z+SOUND_DIST, colPoint, entity, true, false, false, false, true, false, nil))
 			SoundDistUpAsRead = colPoint.point.z - center.z;
@@ -1825,8 +1835,8 @@ CCamera::UpdateSoundDistances(void)
 	SoundDistUp = (1.0f-f)*SoundDistUpAsReadOld + f*SoundDistUpAsRead;
 
 	// check left
-	n = (CTimer::GetFrameCounter()+2) % 12;
-	if(n == 0){
+	n = (frame+2) % 12;
+	if(n < framesPassed){
 		SoundDistLeftAsReadOld = SoundDistLeftAsRead;
 		end = center + SOUND_DIST*GetRight();
 		if(CWorld::ProcessLineOfSight(center, end, colPoint, entity, true, false, false, false, true, true, true))
@@ -1839,8 +1849,8 @@ CCamera::UpdateSoundDistances(void)
 
 	// check right
 	// end = center - SOUND_DIST*GetRight();	// useless
-	n = (CTimer::GetFrameCounter()+4) % 12;
-	if(n == 0){
+	n = (frame+4) % 12;
+	if(n < framesPassed){
 		SoundDistRightAsReadOld = SoundDistRightAsRead;
 		end = center - SOUND_DIST*GetRight();
 		if(CWorld::ProcessLineOfSight(center, end, colPoint, entity, true, false, false, false, true, true, true))
