@@ -27,6 +27,9 @@ struct TextureSource {
     bool generateMipmaps = false;
 };
 
+VkResult CreateTextureSampler(VkDevice device, uint32_t filterAddressing,
+                              uint32_t levelCount, VkSampler *sampler);
+
 // Owns the upload buffer. Destroy it only after the command buffer submission retires.
 class TextureStaging {
 public:

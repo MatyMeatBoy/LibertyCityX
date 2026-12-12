@@ -9,6 +9,12 @@ namespace {
 
 constexpr VkFormat ImageFormat = VK_FORMAT_R8G8B8A8_UNORM;
 
+uint32_t Filter(uint32_t filterAddressing)
+{
+    const uint32_t filter = filterAddressing & 255;
+    return filter >= 1 && filter <= 6 ? filter : 2;
+}
+
 VkSamplerAddressMode Address(uint32_t mode)
 {
     switch (mode) {
@@ -211,8 +217,7 @@ VkResult Texture::Upload(VkPhysicalDevice physical, VkDevice target, VkCommandBu
         source.levels.size() > availableLevels || (source.generateMipmaps && source.levels.size() != 1))
         return VK_ERROR_INITIALIZATION_FAILED;
     const uint32_t count = source.generateMipmaps ? availableLevels : uint32_t(source.levels.size());
-    const uint32_t filter = source.filterAddressing & 0xff;
-    const bool linear = (filter & 1) == 0;
+    const bool linear = (Filter(source.filterAddressing) & 1) == 0;
     const bool generate = source.generateMipmaps && count > 1;
     VkFormatFeatureFlags required = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
     if (generate)
@@ -270,15 +275,7 @@ VkResult Texture::Upload(VkPhysicalDevice physical, VkDevice target, VkCommandBu
     result = vkCreateImageView(target, &imageView, nullptr, &fresh.view);
     if (result != VK_SUCCESS)
         return result;
-    VkSamplerCreateInfo samplerInfo{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
-    samplerInfo.minFilter = samplerInfo.magFilter = linear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
-    samplerInfo.mipmapMode = filter >= 5 ? VK_SAMPLER_MIPMAP_MODE_LINEAR : VK_SAMPLER_MIPMAP_MODE_NEAREST;
-    samplerInfo.addressModeU = Address((source.filterAddressing >> 8) & 15);
-    samplerInfo.addressModeV = Address((source.filterAddressing >> 12) & 15);
-    samplerInfo.addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT;
-    samplerInfo.borderColor = VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK;
-    samplerInfo.maxLod = filter >= 3 ? float(count - 1) : 0.0f;
-    result = vkCreateSampler(target, &samplerInfo, nullptr, &fresh.sampler);
+    result = CreateTextureSampler(target, source.filterAddressing, count, &fresh.sampler);
     if (result != VK_SUCCESS)
         return result;
 
@@ -345,6 +342,24 @@ VkResult Texture::Upload(VkPhysicalDevice physical, VkDevice target, VkCommandBu
 VkDescriptorImageInfo Texture::Descriptor() const
 {
     return {sampler, view, view ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED};
+}
+
+VkResult CreateTextureSampler(VkDevice device, uint32_t filterAddressing,
+                              uint32_t levelCount, VkSampler *sampler)
+{
+    if (!device || !sampler || levelCount == 0)
+        return VK_ERROR_INITIALIZATION_FAILED;
+    const uint32_t filter = Filter(filterAddressing);
+    const bool linear = (filter & 1) == 0;
+    VkSamplerCreateInfo info{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+    info.minFilter = info.magFilter = linear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
+    info.mipmapMode = filter >= 5 ? VK_SAMPLER_MIPMAP_MODE_LINEAR : VK_SAMPLER_MIPMAP_MODE_NEAREST;
+    info.addressModeU = Address((filterAddressing >> 8) & 15);
+    info.addressModeV = Address((filterAddressing >> 12) & 15);
+    info.addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+    info.borderColor = VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK;
+    info.maxLod = filter >= 3 ? float(levelCount - 1) : 0.0f;
+    return vkCreateSampler(device, &info, nullptr, sampler);
 }
 
 } // namespace re3::vulkan
