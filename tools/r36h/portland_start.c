@@ -142,6 +142,8 @@ static size_t rain_count, count;
 static int route_on_poll;
 static int player_ready;
 static Uint32 player_delay;
+static int vehicle_ready;
+static Uint32 vehicle_start, game_ms;
 
 static void start_route(void)
 {
@@ -165,6 +167,10 @@ static void advance_route(void)
     const int gameplay_event = event_index >= SDL_arraysize(intro);
     if (route_on_poll && gameplay_event && !player_ready)
         return;
+    const size_t first_drive_input = 2;
+    const int use_game_clock = route_on_poll && play == drive && event_index >= play_start + first_drive_input;
+    if (use_game_clock && !vehicle_ready)
+        return;
     struct RouteEvent next;
     if (event_index < SDL_arraysize(intro)) {
         next = intro[event_index];
@@ -175,9 +181,10 @@ static void advance_route(void)
     } else {
         next = play[event_index - play_start];
     }
-    const Uint32 target = next.ms + (event_index >= play_start ? play_delay : 0) +
-        (gameplay_event ? player_delay : 0);
-    if (SDL_GetTicks() - start < target)
+    const Uint32 target = use_game_clock ? next.ms - drive[first_drive_input].ms + 1000 :
+        next.ms + (event_index >= play_start ? play_delay : 0) + (gameplay_event ? player_delay : 0);
+    const Uint32 elapsed = use_game_clock ? game_ms - vehicle_start : SDL_GetTicks() - start;
+    if (elapsed < target)
         return;
 
     const Uint32 type = next.type;
@@ -195,8 +202,8 @@ static void advance_route(void)
     struct timespec ts;
     if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0) {
         const uint64_t when = (uint64_t)ts.tv_sec * UINT64_C(1000000000) + (uint64_t)ts.tv_nsec;
-        fprintf(stderr, "# route_event=%zu target_ms=%" PRIu32 " monotonic_ns=%" PRIu64 "\n",
-                event_index, target, when);
+        fprintf(stderr, "# route_event=%zu target_ms=%" PRIu32 " monotonic_ns=%" PRIu64 " clock=%s\n",
+                event_index, target, when, use_game_clock ? "game" : "wall");
     }
     ++event_index;
 }
@@ -254,4 +261,16 @@ void RE3DiagnosticPlayerReady(void)
         player_delay = earliest - first;
     player_ready = 1;
     fprintf(stderr, "# route_anchor=player_control delay_ms=%" PRIu32 "\n", player_delay);
+}
+
+void RE3DiagnosticDriveClock(Uint32 now_ms, int in_vehicle)
+{
+    if (!route_on_poll || play != drive)
+        return;
+    game_ms = now_ms;
+    if (in_vehicle && !vehicle_ready) {
+        vehicle_ready = 1;
+        vehicle_start = now_ms;
+        fprintf(stderr, "# route_anchor=vehicle game_ms=%" PRIu32 "\n", now_ms);
+    }
 }

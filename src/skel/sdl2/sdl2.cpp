@@ -39,6 +39,7 @@ long _dwOperatingSystemVersion;
 #ifdef __linux__
 extern "C" void RE3DiagnosticFrontendReady(void) __attribute__((weak));
 extern "C" void RE3DiagnosticPlayerReady(void) __attribute__((weak));
+extern "C" void RE3DiagnosticDriveClock(uint32, int) __attribute__((weak));
 #endif
 
 #define MAX_SUBSYSTEMS		(16)
@@ -1688,6 +1689,8 @@ main(int argc, char *argv[])
 									diagnosticPlayerReady = true;
 									RE3DiagnosticPlayerReady();
 								}
+								if (RE3DiagnosticDriveClock && diagnosticPlayerReady)
+									RE3DiagnosticDriveClock(CTimer::GetTimeInMilliseconds(), FindPlayerVehicle() != nil);
 #endif
 							}
 						}
