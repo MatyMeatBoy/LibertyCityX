@@ -116,6 +116,19 @@ bool CheckDisplay(const char *vertexSpv, const char *fragmentSpv, const std::vec
             vertex.r = vertex.g = 0;
             vertex.b = vertex.a = 255;
         }
+    std::vector<re3::vulkan::Immediate::Range> geometry;
+    const std::vector<Batch> *collections[] = {&batches, &farBatches};
+    for (const auto *collection : collections) {
+        for (const auto &batch : *collection) {
+            re3::vulkan::Immediate::Range range{};
+            if (!immediate.Upload(batch.vertices.data(), uint32_t(batch.vertices.size()),
+                                  batch.indices.data(), uint32_t(batch.indices.size()), range)) {
+                std::fputs("Captured geometry exceeds the Vulkan buffers\n", stderr);
+                return false;
+            }
+            geometry.push_back(range);
+        }
+    }
 
     const auto extent = panel.Extent();
     VkOffset2D sample{int32_t(extent.width / 2), int32_t(extent.height / 2)};
@@ -157,19 +170,9 @@ bool CheckDisplay(const char *vertexSpv, const char *fragmentSpv, const std::vec
         const float x = float(extent.width - 96) * frame / (frameCount - 1);
         const float y = float(extent.height) / 2.0f - 48.0f;
         bool drew = true;
-        if (!batches.empty()) {
-            immediate.BeginFrame();
-            for (size_t i = 0; i < batches.size(); ++i) {
-                const auto &batch = batches[i];
-                if (!immediate.Draw(batch.vertices.data(), uint32_t(batch.vertices.size()),
-                                    batch.indices.data(), uint32_t(batch.indices.size()), directory ? i : 0)) {
-                    drew = false;
-                    break;
-                }
-            }
-            for (const auto &batch : farBatches)
-                drew = drew && immediate.Draw(batch.vertices.data(), uint32_t(batch.vertices.size()),
-                                             batch.indices.data(), uint32_t(batch.indices.size()));
+        if (!geometry.empty()) {
+            for (size_t i = 0; i < geometry.size(); ++i)
+                drew = drew && immediate.Draw(geometry[i], directory ? i : 0);
         } else if (vertexSpv) {
             immediate.BeginFrame();
             const re3::vulkan::ImmediateVertex vertices[] = {

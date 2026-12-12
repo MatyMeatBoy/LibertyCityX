@@ -19,6 +19,10 @@ struct ImmediateTexture {
 class Immediate
 {
 public:
+    struct Range {
+        VkDeviceSize vertexOffset, indexOffset;
+        uint32_t indexCount;
+    };
     explicit Immediate(Panel &panel) : panel(panel) {}
     ~Immediate();
     Immediate(const Immediate &) = delete;
@@ -28,6 +32,9 @@ public:
               const std::vector<ImmediateTexture> &sources = {},
               bool spatial = false, const float *matrices = nullptr);
     void BeginFrame();
+    bool Upload(const ImmediateVertex *vertices, uint32_t vertexCount, const uint16_t *indices,
+                uint32_t indexCount, Range &range);
+    bool Draw(const Range &range, size_t material = 0);
     bool Draw(const ImmediateVertex *vertices, uint32_t vertexCount, const uint16_t *indices,
               uint32_t indexCount, size_t material = 0);
     bool SampleColor(VkOffset2D sample);

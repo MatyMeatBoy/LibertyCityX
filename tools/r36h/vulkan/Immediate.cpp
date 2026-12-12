@@ -411,23 +411,36 @@ bool Immediate::PrintColorSamples(VkOffset2D sample) const
 bool Immediate::Draw(const ImmediateVertex *vertices, uint32_t vertexCount,
                      const uint16_t *indices, uint32_t indexCount, size_t material)
 {
-    if (material >= textures.size() || !vertexCount || !indexCount ||
+    Range range{};
+    return Upload(vertices, vertexCount, indices, indexCount, range) && Draw(range, material);
+}
+
+bool Immediate::Upload(const ImmediateVertex *vertices, uint32_t vertexCount,
+                       const uint16_t *indices, uint32_t indexCount, Range &range)
+{
+    if (!vertexCount || !indexCount ||
         vertexCount > MaxVertices - usedVertices || indexCount > MaxIndices - usedIndices)
         return false;
-    const VkDeviceSize vertexOffset = usedVertices * sizeof(*vertices);
-    const VkDeviceSize indexOffset = IndexStart + usedIndices * sizeof(*indices);
+    range = {usedVertices * sizeof(*vertices), IndexStart + usedIndices * sizeof(*indices), indexCount};
     auto *base = static_cast<unsigned char *>(mapped);
-    std::memcpy(base + vertexOffset, vertices, vertexCount * sizeof(*vertices));
-    std::memcpy(base + indexOffset, indices, indexCount * sizeof(*indices));
+    std::memcpy(base + range.vertexOffset, vertices, vertexCount * sizeof(*vertices));
+    std::memcpy(base + range.indexOffset, indices, indexCount * sizeof(*indices));
+    usedVertices += vertexCount;
+    usedIndices += indexCount;
+    return true;
+}
+
+bool Immediate::Draw(const Range &range, size_t material)
+{
+    if (material >= textures.size())
+        return false;
     const auto commands = panel.Commands();
     vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
     vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1,
                             &textures[material].set, 0, nullptr);
-    vkCmdBindVertexBuffers(commands, 0, 1, &buffer, &vertexOffset);
-    vkCmdBindIndexBuffer(commands, buffer, indexOffset, VK_INDEX_TYPE_UINT16);
-    vkCmdDrawIndexed(commands, indexCount, 1, 0, 0, 0);
-    usedVertices += vertexCount;
-    usedIndices += indexCount;
+    vkCmdBindVertexBuffers(commands, 0, 1, &buffer, &range.vertexOffset);
+    vkCmdBindIndexBuffer(commands, buffer, range.indexOffset, VK_INDEX_TYPE_UINT16);
+    vkCmdDrawIndexed(commands, range.indexCount, 1, 0, 0, 0);
     return true;
 }
 
