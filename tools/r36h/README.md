@@ -41,6 +41,8 @@ Los tiempos son desde la carga de la sonda. La cabecera conserva el origen en na
 
 La edición final de R36H/R36S debe arrancar desde Ports con Vulkan activo. Mantener el ejecutable GLES de referencia para las comparaciones locales. La prueba `--vulkan-device-probe` comprueba el arranque y la presentación a través de `rw::Device`. Para validar el juego completo, arrancar sin esa opción y comprobar la API efectiva en el registro.
 
+En la prueba visual de Portland en PC, las coronas de farola y luces traseras recuperaron su mezcla aditiva y dejaron de dibujar rectángulos negros. También quedó visible la escena fuera del borde circular del radar, al conservar el color del destino mientras la máscara escribe profundidad. Se comprobó en dos capturas de una pasada Vulkan real que cerró normalmente. La paridad del resto de las escenas y efectos sigue pendiente en Mali.
+
 `launch-vulkan.sh` se prepara como `Grand Theft Auto 3.sh` en Ports, con `re3` y los shaders en `ports/gta3` y los datos en `ports-datos/gta3`. El arranque nativo selecciona el límite de 60; para medir la comparación con trazas se puede seleccionar `RE3_TEST_CAP=30`. En equipos con `drm-refresh`, el lanzador guarda y restaura el modo incluso si falla el proceso del juego. La ruta de arranque desde Ports y la restauración deben verificarse en la consola antes de distribuirla.
 
 | Área | Comprobación en el ejecutable de juego |
