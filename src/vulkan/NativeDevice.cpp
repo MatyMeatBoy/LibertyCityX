@@ -329,6 +329,7 @@ void ShowRaster(rw::Raster *raster, rw::uint32)
     EndPass();
     context.frameAcquired = false;
     const bool presented = context.panel->Present();
+    RecordNativeWorldFrame(context.gameplay, presented);
     RecordNativeRasterFrame(context.gameplay, presented);
     if (!presented)
         Fail("presentation failed");

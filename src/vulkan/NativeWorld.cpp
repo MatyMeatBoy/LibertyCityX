@@ -9,6 +9,7 @@
 #include "NativeRaster.h"
 #include "NativeRenderTarget.h"
 #include "NativeSkinPose.h"
+#include "NativeWorldTrace.h"
 #include "Panel.h"
 #include "Texture.h"
 #include "WorldPipeline.h"
@@ -24,6 +25,7 @@
 #include <optional>
 #include <tuple>
 #include <unordered_map>
+#include <utility>
 
 namespace re3::vulkan {
 namespace {
@@ -93,6 +95,11 @@ struct NativeWorld {
                        VkDeviceSize vertexOffset, uint32_t vertexCount, const uint16_t *indices, uint32_t indexCount);
     VkDescriptorSet Descriptor(const VkDescriptorImageInfo &base, const VkDescriptorImageInfo &effect, bool skinned);
     VkPipeline Pipeline(Shader shader, const WorldPipelineState &state);
+    template <typename... Args> bool ResolveTexture(Args &&...args)
+    {
+        NativeWorldTrace::Scope time(trace, NativeWorldTrace::Texture);
+        return ResolveNativeRaster(std::forward<Args>(args)...);
+    }
 
     Panel &panel;
     rw::Camera *camera = nullptr;
@@ -100,6 +107,7 @@ struct NativeWorld {
     std::array<float, 4> cameraFog{};
     bool viewportReady = false;
     NativeWorldProbeStats stats;
+    NativeWorldTrace trace;
     Texture white;
     VkDescriptorSetLayout setLayout{};
     VkPipelineLayout layout{};
@@ -391,8 +399,10 @@ bool NativeWorld::Open()
         vkQueueSubmit(panel.Queue(), 1, &submit, VK_NULL_HANDLE) == VK_SUCCESS &&
         vkQueueWaitIdle(panel.Queue()) == VK_SUCCESS;
     vkDestroyCommandPool(device, commandPool, nullptr);
-    if (uploaded)
+    if (uploaded) {
         PrewarmPipelines();
+        trace.Open();
+    }
     return uploaded;
 }
 
@@ -463,6 +473,7 @@ void NativeWorld::StorePipelines() const
 void NativeWorld::BeginFrame()
 {
     stats = {};
+    trace.BeginFrame();
     viewportReady = false;
     frame = frames[panel.FrameSlot()].get();
     frame->uniforms.Reset();
@@ -488,6 +499,7 @@ bool NativeWorld::Stage(const void *source, VkDeviceSize bytes, VkDeviceSize &of
 
 bool NativeWorld::UploadGeometry(rw::Geometry &geometry, GeometryDraw &output)
 {
+    NativeWorldTrace::Scope time(trace, NativeWorldTrace::Geometry);
     if (geometry.flags & rw::Geometry::NATIVE || geometry.numVertices <= 0 ||
         !geometry.morphTargets || !geometry.morphTargets[0].vertices)
         return false;
@@ -593,6 +605,7 @@ bool NativeWorld::UploadGeometry(rw::Geometry &geometry, GeometryDraw &output)
 
 VkDescriptorSet NativeWorld::Descriptor(const VkDescriptorImageInfo &base, const VkDescriptorImageInfo &effect, bool skinned)
 {
+    NativeWorldTrace::Scope time(trace, NativeWorldTrace::Descriptor);
     const auto key = std::make_tuple(ImageBinding{base.imageView, base.sampler},
                                     ImageBinding{effect.imageView, effect.sampler}, skinned);
     auto it = frame->descriptors.find(key);
@@ -631,6 +644,7 @@ VkDescriptorSet NativeWorld::Descriptor(const VkDescriptorImageInfo &base, const
 
 VkPipeline NativeWorld::Pipeline(Shader shader, const WorldPipelineState &state)
 {
+    NativeWorldTrace::Scope time(trace, NativeWorldTrace::Pipeline);
     const PipelineKey key{shader, state.colorFormat, state.depthFormat, state.frontFace, state.topology, state.cullMode,
                           state.depthTest, state.depthWrite, state.blend, state.source, state.destination};
     const auto existing = pipelines.find(key);
@@ -653,6 +667,7 @@ bool NativeWorld::DrawImmediate(rw::Camera &camera, const std::array<float, 16> 
 {
     if (!frame || this->camera != &camera)
         return false;
+    NativeWorldTrace::Scope time(trace, NativeWorldTrace::Immediate);
     auto image = white.Descriptor();
     bool textureAlpha = false;
     auto *texture = static_cast<rw::Raster *>(rw::GetRenderStatePtr(rw::TEXTURERASTER));
@@ -660,7 +675,7 @@ bool NativeWorld::DrawImmediate(rw::Camera &camera, const std::array<float, 16> 
         const auto filter = rw::GetRenderState(rw::TEXTUREFILTER);
         const auto addressU = rw::GetRenderState(rw::TEXTUREADDRESSU);
         const auto addressV = rw::GetRenderState(rw::TEXTUREADDRESSV);
-        ResolveNativeRaster(texture, filter | (addressU << 8) | (addressV << 12), image, textureAlpha);
+        ResolveTexture(texture, filter | (addressU << 8) | (addressV << 12), image, textureAlpha);
     }
     const auto set = Descriptor(image, white.Descriptor(), false);
     if (!set)
@@ -691,8 +706,14 @@ bool NativeWorld::DrawImmediate(rw::Camera &camera, const std::array<float, 16> 
     data.alpha = WorldAlphaRange(alphaTest, rw::GetRenderState(rw::ALPHATESTREF) / 255.0f);
     const auto pipeline = Pipeline(ShaderForAlphaTest(Immediate3D, alphaTest), state);
     uint32_t offset{};
-    if (!pipeline || !frame->uniforms.Append(data, offset))
+    if (!pipeline)
         return false;
+    {
+        NativeWorldTrace::Scope write(trace, NativeWorldTrace::Uniform);
+        if (!frame->uniforms.Append(data, offset))
+            return false;
+    }
+    NativeWorldTrace::Scope record(trace, NativeWorldTrace::Record);
     const auto commands = panel.Commands();
     ApplyViewport(commands, inverted);
     vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
@@ -712,6 +733,7 @@ void NativeWorld::Draw(rw::Atomic &atomic)
 {
     if (!frame || !camera || !atomic.geometry || !atomic.getFrame())
         return;
+    NativeWorldTrace::Scope time(trace, NativeWorldTrace::Atomic);
     auto &geometry = *atomic.geometry;
     auto geometryIt = frame->geometryThisFrame.find(&geometry);
     if (geometryIt == frame->geometryThisFrame.end()) {
@@ -761,7 +783,7 @@ void NativeWorld::Draw(rw::Atomic &atomic)
             }
         }
         bool alpha = false;
-        ResolveNativeRaster(CustomPipes::EnvMapTex, envmap, alpha);
+        ResolveTexture(CustomPipes::EnvMapTex, envmap, alpha);
     }
     const bool gloss = !skinned && CustomPipes::glossPipe && atomic.pipeline == CustomPipes::glossPipe;
     const bool lightmap = !skinned && CustomPipes::worldPipe && atomic.pipeline == CustomPipes::worldPipe;
@@ -831,7 +853,7 @@ void NativeWorld::Draw(rw::Atomic &atomic)
 #endif
         auto base = white.Descriptor();
         bool textureAlpha = false;
-        const bool textured = ResolveNativeRaster(material.texture, base, textureAlpha);
+        const bool textured = ResolveTexture(material.texture, base, textureAlpha);
         auto effect = envmap;
         Shader meshShader = shader;
         if (useMatFx) {
@@ -839,7 +861,7 @@ void NativeWorld::Draw(rw::Atomic &atomic)
             if (matfx && matfx->type == rw::MatFX::ENVMAP) {
                 const auto &env = matfx->fx[0].env;
                 bool alpha = false;
-                if (env.coefficient != 0.0f && ResolveNativeRaster(env.tex, effect, alpha)) {
+                if (env.coefficient != 0.0f && ResolveTexture(env.tex, effect, alpha)) {
                     const auto variant = hasLocalLights ? EnvironmentLocalLights : Environment;
                     if (shaders[variant][0] && shaders[variant][1]) {
                         meshShader = variant;
@@ -862,7 +884,7 @@ void NativeWorld::Draw(rw::Atomic &atomic)
             if (rw::MatFX::getEffects(mesh.material) == rw::MatFX::DUAL) {
                 auto *matfx = rw::MatFX::get(mesh.material);
                 bool alpha = false;
-                if (ResolveNativeRaster(matfx->getDualTexture(), effect, alpha))
+                if (ResolveTexture(matfx->getDualTexture(), effect, alpha))
                     strength = CustomPipes::WorldLightmapBlend.Get() * CustomPipes::LightmapMult;
             }
             common.material = {1.0f, 1.0f, 1.0f, material.color.alpha / 255.0f};
@@ -875,8 +897,11 @@ void NativeWorld::Draw(rw::Atomic &atomic)
         const auto set = Descriptor(base, effect, skinned);
         if (!set)
             continue;
-        bindVertices(mesh.vertexOffset);
-        vkCmdBindIndexBuffer(commands, frame->meshBuffer, mesh.indexOffset, VK_INDEX_TYPE_UINT16);
+        {
+            NativeWorldTrace::Scope record(trace, NativeWorldTrace::Record);
+            bindVertices(mesh.vertexOffset);
+            vkCmdBindIndexBuffer(commands, frame->meshBuffer, mesh.indexOffset, VK_INDEX_TYPE_UINT16);
+        }
         if (skinned) {
             auto &skinData = skinnedData->skinned;
             for (size_t i = 0; i < std::min(pose.size(), skinData.bones.size()); ++i)
@@ -896,22 +921,26 @@ void NativeWorld::Draw(rw::Atomic &atomic)
             if (!pipeline)
                 continue;
             bool allocated;
-            if (skinned) {
-                allocated = shader == RimSkin ? frame->skinUniforms.AppendWithPrefix(common, *skinnedData, offset) :
-                                                frame->skinUniforms.AppendWithPrefix(common, skinnedData->skinned, offset);
-            } else if (shader == LightmappedWorld) {
-                allocated = frame->uniforms.AppendWithPrefix(common, *lightmapData, offset);
-            } else if (shader == Rim) {
-                allocated = frame->uniforms.AppendWithPrefix(common, *rimData, offset);
-            } else if (environment) {
-                allocated = frame->uniforms.AppendWithPrefix(common, *environmentData, offset);
-            } else if (shader == Vehicle) {
-                allocated = frame->uniforms.Append(data, offset);
-            } else {
-                allocated = frame->uniforms.Append(common, offset);
+            {
+                NativeWorldTrace::Scope write(trace, NativeWorldTrace::Uniform);
+                if (skinned) {
+                    allocated = shader == RimSkin ? frame->skinUniforms.AppendWithPrefix(common, *skinnedData, offset) :
+                                                    frame->skinUniforms.AppendWithPrefix(common, skinnedData->skinned, offset);
+                } else if (shader == LightmappedWorld) {
+                    allocated = frame->uniforms.AppendWithPrefix(common, *lightmapData, offset);
+                } else if (shader == Rim) {
+                    allocated = frame->uniforms.AppendWithPrefix(common, *rimData, offset);
+                } else if (environment) {
+                    allocated = frame->uniforms.AppendWithPrefix(common, *environmentData, offset);
+                } else if (shader == Vehicle) {
+                    allocated = frame->uniforms.Append(data, offset);
+                } else {
+                    allocated = frame->uniforms.Append(common, offset);
+                }
             }
             if (!allocated)
                 continue;
+            NativeWorldTrace::Scope record(trace, NativeWorldTrace::Record);
             if (boundPipeline != pipeline) {
                 vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
                 boundPipeline = pipeline;
@@ -947,11 +976,12 @@ void NativeWorld::Draw(rw::Atomic &atomic)
                 continue;
             VkDescriptorImageInfo base{};
             bool alpha = false;
-            if (!ResolveNativeRaster(CustomPipes::GetGlossTex(mesh.material), base, alpha))
+            if (!ResolveTexture(CustomPipes::GetGlossTex(mesh.material), base, alpha))
                 continue;
             const auto set = Descriptor(base, envmap, false);
             if (!set)
                 continue;
+            NativeWorldTrace::Scope record(trace, NativeWorldTrace::Record);
             bindVertices(mesh.vertexOffset);
             vkCmdBindIndexBuffer(commands, frame->meshBuffer, mesh.indexOffset, VK_INDEX_TYPE_UINT16);
             vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &set, 1, &offset);
@@ -993,6 +1023,12 @@ void BeginNativeWorldFrame()
 {
     if (world)
         world->BeginFrame();
+}
+
+void RecordNativeWorldFrame(bool gameplay, bool presented)
+{
+    if (world && world->frame)
+        world->trace.EndFrame(gameplay, presented, world->frame->usedMeshBytes);
 }
 
 void SetNativeWorldCamera(rw::Camera *camera)

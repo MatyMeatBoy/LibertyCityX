@@ -18,6 +18,7 @@ struct NativeWorldProbeStats {
 bool OpenNativeWorld(Panel &panel);
 void CloseNativeWorld();
 void BeginNativeWorldFrame();
+void RecordNativeWorldFrame(bool gameplay, bool presented);
 void SetNativeWorldCamera(rw::Camera *camera);
 void InvalidateNativeWorldViewport();
 NativeWorldProbeStats GetNativeWorldProbeStats();
