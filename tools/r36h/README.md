@@ -79,6 +79,8 @@ En Portland lluvioso, se midió una copia de 307.200 píxeles por cuadro en 233 
 
 `launch-vulkan.sh` se prepara como `Grand Theft Auto 3.sh` en Ports, con `re3` y los shaders en `ports/gta3` y los datos en `ports-datos/gta3`. El arranque nativo selecciona el límite de 60; para medir la comparación con trazas se puede seleccionar `RE3_TEST_CAP=30`. En equipos con `drm-refresh`, el lanzador guarda y restaura el modo incluso si falla el proceso del juego. La ruta de arranque desde Ports y la restauración deben verificarse en la consola antes de distribuirla.
 
+La instalación en español usa el texto de los datos base mediante `[General] Language=4`. En las opciones del mando, el tipo de botones elige los iconos de PlayStation, Xbox o Nintendo. PlayStation es la selección inicial. Las asignaciones físicas se ajustan en la configuración de controles. El motor guarda la selección en `[Controller] ButtonStyle` y admite los perfiles previos con `Type`.
+
 El Gestor de mods carga carpetas de datos sueltos a partir de `modloader/<nombre>` dentro de los datos del juego. Respeta la selección en el siguiente arranque. Cada combinación activa tiene su propio `re3.ini` y carpeta de partidas. El juego abre una vista temporal de los datos, con las cachés modificables copiadas a esa vista. El gestor acepta los archivos IMG cuando incluyen su DIR correspondiente. Los complementos nativos de Windows requieren su entorno original. Para la entrada de Ports, instalar `launch-mod-manager.sh` como `GTA III - Gestor de mods.sh` y `mod_manager.py` y `mod_manager.gptk` junto al motor.
 
 | Área | Comprobación en el ejecutable de juego |
