@@ -81,6 +81,8 @@ struct NativeWorld {
     ~NativeWorld();
     bool Open();
     void BeginFrame();
+    void SetCamera(rw::Camera *activeCamera);
+    void SetCameraUniforms(WorldUniforms &out) const;
     void PrewarmPipelines();
     void StorePipelines() const;
     void Draw(rw::Atomic &atomic);
@@ -93,6 +95,8 @@ struct NativeWorld {
 
     Panel &panel;
     rw::Camera *camera = nullptr;
+    std::array<float, 16> cameraView{}, cameraProjection{};
+    std::array<float, 4> cameraFog{};
     NativeWorldProbeStats stats;
     Texture white;
     VkDescriptorSetLayout setLayout{};
@@ -124,29 +128,43 @@ std::array<float, 4> Vector(const rw::V3d &xyz, float w = 0.0f)
     return {xyz.x, xyz.y, xyz.z, w};
 }
 
-void CameraUniforms(WorldUniforms &out, rw::Camera &camera)
+void NativeWorld::SetCamera(rw::Camera *activeCamera)
 {
+    camera = activeCamera && activeCamera->getFrame() ? activeCamera : nullptr;
+    if (!camera)
+        return;
+    const auto &rwCamera = *camera;
     rw::Matrix inverse;
-    rw::Matrix::invert(&inverse, camera.getFrame()->getLTM());
-    out.view = PackNativeMatrix(inverse, -1.0f);
-    auto &projection = out.projection;
-    projection[0] = 1.0f / camera.viewWindow.x;
-    projection[5] = 1.0f / camera.viewWindow.y;
-    projection[8] = camera.viewOffset.x * projection[0];
-    projection[9] = camera.viewOffset.y * projection[5];
+    rw::Matrix::invert(&inverse, camera->getFrame()->getLTM());
+    cameraView = PackNativeMatrix(inverse, -1.0f);
+    auto &projection = cameraProjection;
+    projection.fill(0.0f);
+    projection[0] = 1.0f / rwCamera.viewWindow.x;
+    projection[5] = 1.0f / rwCamera.viewWindow.y;
+    projection[8] = rwCamera.viewOffset.x * projection[0];
+    projection[9] = rwCamera.viewOffset.y * projection[5];
     projection[12] = -projection[8];
     projection[13] = -projection[9];
-    const float depth = 1.0f / (camera.farPlane - camera.nearPlane);
-    if (camera.projection == rw::Camera::PERSPECTIVE) {
-        projection[10] = (camera.farPlane + camera.nearPlane) * depth;
+    const float depth = 1.0f / (rwCamera.farPlane - rwCamera.nearPlane);
+    if (rwCamera.projection == rw::Camera::PERSPECTIVE) {
+        projection[10] = (rwCamera.farPlane + rwCamera.nearPlane) * depth;
         projection[11] = 1.0f;
-        projection[14] = -2.0f * camera.nearPlane * camera.farPlane * depth;
+        projection[14] = -2.0f * rwCamera.nearPlane * rwCamera.farPlane * depth;
     } else {
         projection[10] = 2.0f * depth;
-        projection[14] = -(camera.farPlane + camera.nearPlane) * depth;
+        projection[14] = -(rwCamera.farPlane + rwCamera.nearPlane) * depth;
         projection[15] = 1.0f;
     }
-    out.SetFog(rw::GetRenderState(rw::FOGENABLE), camera.fogPlane, camera.farPlane);
+    const float fogSpan = rwCamera.fogPlane - rwCamera.farPlane;
+    cameraFog = {rwCamera.fogPlane, rwCamera.farPlane, fogSpan == 0.0f ? 0.0f : 1.0f / fogSpan, 0.0f};
+}
+
+void NativeWorld::SetCameraUniforms(WorldUniforms &out) const
+{
+    out.view = cameraView;
+    out.projection = cameraProjection;
+    out.fog = cameraFog;
+    out.fog[3] = rw::GetRenderState(rw::FOGENABLE) ? 0.0f : 1.0f;
     const auto fog = rw::GetRenderState(rw::FOGCOLOR);
     out.fogColor = Color(rw::RGBA{uint8_t(fog), uint8_t(fog >> 8), uint8_t(fog >> 16), uint8_t(fog >> 24)});
 }
@@ -626,7 +644,7 @@ bool NativeWorld::DrawImmediate(rw::Camera &camera, const std::array<float, 16> 
     VkPrimitiveTopology topology, VkDeviceSize vertexOffset, uint32_t vertexCount,
     const uint16_t *indices, uint32_t indexCount)
 {
-    if (!frame)
+    if (!frame || this->camera != &camera)
         return false;
     auto image = white.Descriptor();
     bool textureAlpha = false;
@@ -644,7 +662,7 @@ bool NativeWorld::DrawImmediate(rw::Camera &camera, const std::array<float, 16> 
     if (indices && !Stage(indices, sizeof(*indices) * indexCount, indexOffset))
         return false;
     WorldUniforms data;
-    CameraUniforms(data, camera);
+    SetCameraUniforms(data);
     data.world = transform;
     WorldPipelineState state;
     state.colorFormat = panel.Format();
@@ -698,7 +716,7 @@ void NativeWorld::Draw(rw::Atomic &atomic)
     const auto &draw = geometryIt->second;
     VehicleUniforms data;
     auto &common = data.common;
-    CameraUniforms(common, *camera);
+    SetCameraUniforms(common);
     const auto &worldMatrix = *atomic.getFrame()->getLTM();
     common.world = PackNativeMatrix(worldMatrix);
     const bool hasLocalLights = LightUniforms(common, atomic);
@@ -973,7 +991,7 @@ void BeginNativeWorldFrame()
 void SetNativeWorldCamera(rw::Camera *camera)
 {
     if (world)
-        world->camera = camera;
+        world->SetCamera(camera);
 }
 
 NativeWorldProbeStats GetNativeWorldProbeStats()
