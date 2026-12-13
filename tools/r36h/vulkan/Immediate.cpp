@@ -279,12 +279,15 @@ void Immediate::WriteDescriptor(VkDescriptorSet set, const VkDescriptorImageInfo
 bool Immediate::CreatePipeline(const char *vertexSpv, const char *fragmentSpv, bool depthTest, bool spatial)
 {
     const auto device = panel.Device();
-    const VkPushConstantRange alphaRange{VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(float) * 2};
+    const VkPushConstantRange ranges[] = {
+        {VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(float) * 2},
+        {VK_SHADER_STAGE_VERTEX_BIT, 16, sizeof(float) * 4},
+    };
     VkPipelineLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
     layoutInfo.setLayoutCount = 1;
     layoutInfo.pSetLayouts = &descriptorLayout;
-    layoutInfo.pushConstantRangeCount = 1;
-    layoutInfo.pPushConstantRanges = &alphaRange;
+    layoutInfo.pushConstantRangeCount = 2;
+    layoutInfo.pPushConstantRanges = ranges;
     if (!Check(vkCreatePipelineLayout(device, &layoutInfo, nullptr, &layout), "immediate pipeline layout"))
         return false;
     vertexShader = ReadShader(device, vertexSpv);
@@ -334,13 +337,8 @@ VkPipeline Immediate::Pipeline(VkPrimitiveTopology topology, ImmediateBlend stat
     input.pVertexAttributeDescriptions = attributes;
     VkPipelineInputAssemblyStateCreateInfo assembly{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
     assembly.topology = topology;
-    const auto extent = panel.Extent();
-    VkViewport viewport{0, 0, float(extent.width), float(extent.height), 0, 1};
-    VkRect2D scissor{{0, 0}, extent};
     VkPipelineViewportStateCreateInfo viewportState{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
     viewportState.viewportCount = viewportState.scissorCount = 1;
-    viewportState.pViewports = &viewport;
-    viewportState.pScissors = &scissor;
     VkPipelineRasterizationStateCreateInfo raster{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
     raster.polygonMode = VK_POLYGON_MODE_FILL;
     raster.cullMode = VK_CULL_MODE_NONE;
@@ -381,14 +379,13 @@ VkPipeline Immediate::Pipeline(VkPrimitiveTopology topology, ImmediateBlend stat
     info.pColorBlendState = &blends;
     info.pDepthStencilState = &depth;
     info.layout = layout;
-    const VkDynamicState depthState[] = {VK_DYNAMIC_STATE_DEPTH_TEST_ENABLE,
-        VK_DYNAMIC_STATE_DEPTH_WRITE_ENABLE, VK_DYNAMIC_STATE_DEPTH_COMPARE_OP};
+    const VkDynamicState states[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR,
+        VK_DYNAMIC_STATE_DEPTH_TEST_ENABLE, VK_DYNAMIC_STATE_DEPTH_WRITE_ENABLE,
+        VK_DYNAMIC_STATE_DEPTH_COMPARE_OP};
     VkPipelineDynamicStateCreateInfo dynamic{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
-    if (allPrimitives) {
-        dynamic.dynamicStateCount = sizeof(depthState) / sizeof(depthState[0]);
-        dynamic.pDynamicStates = depthState;
-        info.pDynamicState = &dynamic;
-    }
+    dynamic.dynamicStateCount = allPrimitives ? sizeof(states) / sizeof(states[0]) : 2;
+    dynamic.pDynamicStates = states;
+    info.pDynamicState = &dynamic;
     VkPipeline pipeline{};
     if (!Check(vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &info, nullptr, &pipeline), "immediate pipeline"))
         return VK_NULL_HANDLE;
@@ -429,7 +426,7 @@ void Immediate::SetEffectParameters(const float *first, const float *second)
 }
 
 bool Immediate::BeginDraws(VkCommandBuffer target, VkPrimitiveTopology topology, bool depthTest, bool depthWrite,
-                           ImmediateBlend blend, std::array<float, 2> alpha)
+                           ImmediateBlend blend, std::array<float, 2> alpha, VkExtent2D extent, bool flipped)
 {
     const auto pipeline = Pipeline(topology, blend);
     if (!pipeline)
@@ -438,6 +435,18 @@ bool Immediate::BeginDraws(VkCommandBuffer target, VkPrimitiveTopology topology,
     const VkDeviceSize vertexOffset = 0;
     vkCmdBindPipeline(target, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
     vkCmdPushConstants(target, layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(alpha), alpha.data());
+    if (!extent.width || !extent.height)
+        extent = panel.Extent();
+    const float width = float(extent.width);
+    const float height = float(extent.height);
+    const VkViewport viewport{0, flipped ? height : 0.0f, width, flipped ? -height : height, 0, 1};
+    const VkRect2D scissor{{0, 0}, extent};
+    vkCmdSetViewport(target, 0, 1, &viewport);
+    vkCmdSetScissor(target, 0, 1, &scissor);
+    if (!pipelineSpatial) {
+        const float transform[] = {2.0f / width, -2.0f / height, -1.0f, 1.0f};
+        vkCmdPushConstants(target, layout, VK_SHADER_STAGE_VERTEX_BIT, 16, sizeof(transform), transform);
+    }
     if (allPrimitives) {
         vkCmdSetDepthTestEnable(target, depthTest || depthWrite);
         vkCmdSetDepthWriteEnable(target, depthWrite);

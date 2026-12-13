@@ -52,7 +52,8 @@ public:
     bool BeginFrame();
     bool BeginDraws(VkCommandBuffer target, VkPrimitiveTopology topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
                     bool depthTest = true, bool depthWrite = true, ImmediateBlend blend = {},
-                    std::array<float, 2> alpha = {-1000.0f, 1000.0f});
+                    std::array<float, 2> alpha = {-1000.0f, 1000.0f},
+                    VkExtent2D extent = {}, bool flipped = false);
     void SetCamera(const float *projectionAndView);
     void SetWorld(const float *world);
     void SetEffectParameters(const float *first, const float *second = nullptr);

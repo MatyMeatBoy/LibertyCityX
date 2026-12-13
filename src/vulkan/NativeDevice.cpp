@@ -415,7 +415,7 @@ void DrawIm2D(rw::PrimitiveType primitive, void *vertices, rw::int32 vertexCount
     static_assert(rw::PRIMTYPELINELIST == 1 && rw::PRIMTYPEPOLYLINE == 2 &&
                   rw::PRIMTYPETRILIST == 3 && rw::PRIMTYPETRISTRIP == 4 &&
                   rw::PRIMTYPETRIFAN == 5 && rw::PRIMTYPEPOINTLIST == 6);
-    if (context.failed || !context.rendering || CameraIsOffscreen(context.camera) ||
+    if (context.failed || !context.rendering ||
         !vertices || vertexCount <= 0 ||
         vertexCount > std::numeric_limits<uint16_t>::max() || primitive < rw::PRIMTYPELINELIST ||
         primitive > rw::PRIMTYPEPOINTLIST) {
@@ -458,8 +458,10 @@ void DrawIm2D(rw::PrimitiveType primitive, void *vertices, rw::int32 vertexCount
     }
     auto &frame = context.immediateFrames[context.panel->FrameSlot()];
     auto &immediate = context.colorEffect ? *context.colorEffect : *frame.immediate;
+    // Match the offscreen world pass's bottom-up image for sampling by vehicle shaders.
     if (!immediate.BeginDraws(context.panel->Commands(), topologies[primitive],
-                             GetState(rw::ZTESTENABLE), GetState(rw::ZWRITEENABLE), blend, alpha)) {
+                             GetState(rw::ZTESTENABLE), GetState(rw::ZWRITEENABLE), blend, alpha,
+                             context.renderExtent, CameraIsOffscreen(context.camera))) {
         Fail("could not bind the Im2D primitive pipeline");
         return;
     }

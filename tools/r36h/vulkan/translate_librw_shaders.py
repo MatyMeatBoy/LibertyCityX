@@ -90,6 +90,9 @@ def prepare(vertex, fragment, defines, point_size=False, immediate_alpha=False):
         return f"{prefix}layout(location = {varyings[name][0]}) {'out' if qualifier == 'VSOUT' else 'in'} {datatype} {name};"
 
     vertex = VARYING.sub(replace_varying, UNIFORM.sub("", vertex))
+    if "u_xform" in uniforms:
+        vertex = ("layout(push_constant) uniform ImmediateTarget { layout(offset = 16) vec4 immediateTransform; };\n"
+                  + re.sub(r"\bu_xform\b", "immediateTransform", vertex))
     vertex, mains = MAIN.subn("void rw_main()", vertex)
     if mains != 1:
         raise ValueError("expected a single vertex entry point")
