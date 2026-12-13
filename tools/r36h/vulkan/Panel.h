@@ -2,6 +2,7 @@
 
 #include <vulkan/vulkan.h>
 
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <vector>
@@ -15,7 +16,7 @@ namespace re3::vulkan {
 class Panel
 {
 public:
-    Panel();
+    explicit Panel(unsigned frameSlots = 1);
     ~Panel();
     Panel(const Panel &) = delete;
     Panel &operator=(const Panel &) = delete;
@@ -34,21 +35,33 @@ public:
     VkPhysicalDevice PhysicalDevice() const { return physical; }
     VkQueue Queue() const { return queue; }
     uint32_t QueueFamily() const { return family; }
-    VkCommandBuffer Commands() const { return commands; }
+    VkCommandBuffer Commands() const { return frames[frameSlot].commands; }
+    unsigned FrameSlot() const { return frameSlot; }
+    unsigned FrameSlotCount() const { return frameSlotCount; }
     bool SupportsColorCopy() const { return canCopyColor; }
     VkImage ColorImage() const { return images[imageIndex]; }
     VkImageView ColorView() const { return views[imageIndex]; }
     VkExtent2D Extent() const { return extent; }
     VkFormat Format() const { return format; }
-    VkImageView DepthView() const { return depthView; }
+    VkImageView DepthView() const { return frames[frameSlot].depthView; }
     VkFormat DepthFormat() const { return depthFormat; }
 
 private:
     bool OpenDisplay(VkExtent2D requestedExtent, uint32_t refreshMilliHz);
     bool OpenDevice();
     bool OpenSwapchain();
-    bool OpenCommands();
-    bool OpenDepth();
+    struct Frame {
+        VkImage depthImage = VK_NULL_HANDLE;
+        VkDeviceMemory depthMemory = VK_NULL_HANDLE;
+        VkImageView depthView = VK_NULL_HANDLE;
+        VkCommandPool pool = VK_NULL_HANDLE;
+        VkCommandBuffer commands = VK_NULL_HANDLE;
+        VkFence fence = VK_NULL_HANDLE;
+        VkSemaphore acquired = VK_NULL_HANDLE;
+    };
+    bool OpenFrames();
+    bool OpenCommands(Frame &frame);
+    bool OpenDepth(Frame &frame);
     void OpenGpuTrace();
     struct GpuTrace;
     std::unique_ptr<GpuTrace> gpuTrace;
@@ -63,16 +76,13 @@ private:
     VkExtent2D extent = {};
     VkFormat format = VK_FORMAT_UNDEFINED;
     VkFormat depthFormat = VK_FORMAT_UNDEFINED;
-    VkImage depthImage = VK_NULL_HANDLE;
-    VkDeviceMemory depthMemory = VK_NULL_HANDLE;
-    VkImageView depthView = VK_NULL_HANDLE;
     std::vector<VkImage> images;
     std::vector<VkImageView> views;
     std::vector<VkSemaphore> rendered;
-    VkCommandPool pool = VK_NULL_HANDLE;
-    VkCommandBuffer commands = VK_NULL_HANDLE;
-    VkFence frameFence = VK_NULL_HANDLE;
-    VkSemaphore acquired = VK_NULL_HANDLE;
+    std::array<Frame, 2> frames{};
+    const unsigned frameSlotCount;
+    unsigned frameSlot = 0;
+    unsigned nextFrameSlot = 0;
     uint32_t imageIndex = 0;
     bool canCopyColor = false;
     bool copiedColor = false;

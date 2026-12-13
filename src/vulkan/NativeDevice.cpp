@@ -23,13 +23,17 @@ namespace {
 constexpr uint32_t PanelRefreshMilliHz = 59936;
 constexpr unsigned ProbeFrameCount = 90;
 
+struct ImmediateFrame {
+    std::unique_ptr<Immediate> immediate;
+    std::unique_ptr<Immediate> droplets;
+    std::array<std::unique_ptr<Immediate>, 2> colorEffects;
+};
+
 struct DeviceContext {
     SDL_Window **gameWindow = nullptr;
     SDL_Window *window = nullptr;
     std::unique_ptr<Panel> panel;
-    std::unique_ptr<Immediate> immediate;
-    std::unique_ptr<Immediate> droplets;
-    std::array<std::unique_ptr<Immediate>, 2> colorEffects;
+    std::array<ImmediateFrame, 2> immediateFrames;
     Immediate *colorEffect = nullptr;
     std::array<void *, rw::GSALPHATESTREF + 1> states{};
     std::string title;
@@ -61,10 +65,8 @@ void Stop()
     if (context.gameWindow)
         *context.gameWindow = nullptr;
     context.colorEffect = nullptr;
-    for (auto &effect : context.colorEffects)
-        effect.reset();
-    context.droplets.reset();
-    context.immediate.reset();
+    for (auto &frame : context.immediateFrames)
+        frame = {};
     if (context.panel && context.panel->Device()) {
         vkDeviceWaitIdle(context.panel->Device());
         CloseNativeImmediate3D();
@@ -121,7 +123,9 @@ int System(rw::DeviceReq request, void *argument, rw::int32 index)
             Fail(SDL_GetError());
             return 0;
         }
-        context.panel = std::make_unique<Panel>();
+        const char *overlap = std::getenv("RE3_VK_FRAMES_IN_FLIGHT");
+        const unsigned frameSlots = overlap && std::strcmp(overlap, "2") == 0 ? 2 : 1;
+        context.panel = std::make_unique<Panel>(frameSlots);
         const bool ready = useSDLWindow ? context.panel->OpenWindow(context.window) :
             context.panel->Open({640, 480}, PanelRefreshMilliHz);
         if (!ready) {
@@ -131,6 +135,7 @@ int System(rw::DeviceReq request, void *argument, rw::int32 index)
         }
         if (context.gameWindow)
             *context.gameWindow = context.window;
+        std::fprintf(stderr, "Native Vulkan device: %u frame slots\n", context.panel->FrameSlotCount());
         return 1;
     }
     case rw::DEVICEFINALIZE:
@@ -189,16 +194,19 @@ bool BeginFrame()
     }
     context.frameAcquired = true;
     context.displayWritten = false;
-    if (context.immediate && !context.immediate->BeginFrame())
+    auto &frame = context.immediateFrames[panel.FrameSlot()];
+    context.colorEffect = nullptr;
+    if (frame.immediate && !frame.immediate->BeginFrame())
         Fail("could not reset Im2D state for the new frame");
-    for (auto &effect : context.colorEffects)
+    for (auto &effect : frame.colorEffects)
         if (effect && !effect->BeginFrame())
             Fail("could not reset the Im2D color effect for the new frame");
-    if (context.droplets && !context.droplets->BeginFrame())
+    if (frame.droplets && !frame.droplets->BeginFrame())
         Fail("could not reset the screen droplets renderer for the new frame");
     BeginNativeWorldFrame();
     BeginNativeImmediate3DFrame();
-    if (UploadNativeRasters(panel.PhysicalDevice(), panel.Device(), panel.Commands()) != VK_SUCCESS)
+    if (UploadNativeRasters(panel.PhysicalDevice(), panel.Device(), panel.Commands(),
+                            panel.FrameSlot(), panel.FrameSlotCount()) != VK_SUCCESS)
         Fail("texture upload commands failed");
     return !context.failed;
 }
@@ -406,7 +414,7 @@ void DrawIm2D(rw::PrimitiveType primitive, void *vertices, rw::int32 vertexCount
     static_assert(rw::PRIMTYPELINELIST == 1 && rw::PRIMTYPEPOLYLINE == 2 &&
                   rw::PRIMTYPETRILIST == 3 && rw::PRIMTYPETRISTRIP == 4 &&
                   rw::PRIMTYPETRIFAN == 5 && rw::PRIMTYPEPOINTLIST == 6);
-    if (context.failed || !context.rendering || !context.immediate || CameraIsOffscreen(context.camera) ||
+    if (context.failed || !context.rendering || CameraIsOffscreen(context.camera) ||
         !vertices || vertexCount <= 0 ||
         vertexCount > std::numeric_limits<uint16_t>::max() || primitive < rw::PRIMTYPELINELIST ||
         primitive > rw::PRIMTYPEPOINTLIST) {
@@ -447,7 +455,8 @@ void DrawIm2D(rw::PrimitiveType primitive, void *vertices, rw::int32 vertexCount
         case rw::ALPHALESS: alpha[1] = reference; break;
         }
     }
-    auto &immediate = context.colorEffect ? *context.colorEffect : *context.immediate;
+    auto &frame = context.immediateFrames[context.panel->FrameSlot()];
+    auto &immediate = context.colorEffect ? *context.colorEffect : *frame.immediate;
     if (!immediate.BeginDraws(context.panel->Commands(), topologies[primitive],
                              GetState(rw::ZTESTENABLE), GetState(rw::ZWRITEENABLE), blend, alpha)) {
         Fail("could not bind the Im2D primitive pipeline");
@@ -649,17 +658,20 @@ bool StartNativeGraphics()
         return renderer->Open((prefix + ".vert.spv").c_str(), (prefix + ".frag.spv").c_str(),
                               useDepth, {}, false, nullptr, true);
     };
-    context.immediate = std::make_unique<Immediate>(*context.panel);
-    if (!context.immediate->OpenPrimitives((shaderDir + "/im2d.vert.spv").c_str(),
-                                           (shaderDir + "/im2d.frag.spv").c_str()) ||
-        (NativeGameRequested() && (!openImmediate(context.colorEffects[0], "gta3-color-filter", false) ||
-                                   !openImmediate(context.colorEffects[1], "gta3-contrast", false))))
-        Fail("could not load the Im2D or color effect SPIR-V shaders");
-    if (NativeGameRequested()) {
-        context.droplets = std::make_unique<Immediate>(*context.panel);
-        if (!context.droplets->OpenUV2((shaderDir + "/gta3-drops.vert.spv").c_str(),
-                                      (shaderDir + "/gta3-drops.frag.spv").c_str()))
-            Fail("could not load the screen droplets SPIR-V shaders");
+    for (unsigned slot = 0; slot < context.panel->FrameSlotCount() && !context.failed; ++slot) {
+        auto &frame = context.immediateFrames[slot];
+        frame.immediate = std::make_unique<Immediate>(*context.panel);
+        if (!frame.immediate->OpenPrimitives((shaderDir + "/im2d.vert.spv").c_str(),
+                                               (shaderDir + "/im2d.frag.spv").c_str()) ||
+            (NativeGameRequested() && (!openImmediate(frame.colorEffects[0], "gta3-color-filter", false) ||
+                                       !openImmediate(frame.colorEffects[1], "gta3-contrast", false))))
+            Fail("could not load the Im2D or color effect SPIR-V shaders");
+        if (NativeGameRequested()) {
+            frame.droplets = std::make_unique<Immediate>(*context.panel);
+            if (!frame.droplets->OpenUV2((shaderDir + "/gta3-drops.vert.spv").c_str(),
+                                          (shaderDir + "/gta3-drops.frag.spv").c_str()))
+                Fail("could not load the screen droplets SPIR-V shaders");
+        }
     }
     return !context.failed;
 }
@@ -688,7 +700,7 @@ void SetNativeColorEffect(NativeColorEffect effect, const float *first, const fl
     if (effect == NativeColorEffect::None)
         return;
     const size_t index = effect == NativeColorEffect::OriginalFilter ? 0 : 1;
-    context.colorEffect = context.colorEffects[index].get();
+    context.colorEffect = context.immediateFrames[context.panel->FrameSlot()].colorEffects[index].get();
     if (!context.colorEffect || !first) {
         Fail("could not select the Vulkan color effect");
         return;
@@ -699,7 +711,10 @@ void SetNativeColorEffect(NativeColorEffect effect, const float *first, const fl
 void DrawNativeScreenDroplets(const void *vertices, unsigned vertexCount, const unsigned short *indices,
                               unsigned indexCount, rw::Texture *mask, rw::Texture *scene)
 {
-    if (context.failed || !context.rendering || !context.droplets || CameraIsOffscreen(context.camera))
+    if (context.failed || !context.rendering || CameraIsOffscreen(context.camera))
+        return;
+    auto &droplets = context.immediateFrames[context.panel->FrameSlot()].droplets;
+    if (!droplets)
         return;
     VkDescriptorImageInfo first{}, second{};
     bool alpha = false;
@@ -708,8 +723,8 @@ void DrawNativeScreenDroplets(const void *vertices, unsigned vertexCount, const 
         Fail("could not resolve the screen droplets textures");
         return;
     }
-    context.droplets->BeginDraws(context.panel->Commands());
-    if (!context.droplets->DrawTexturedUV2(vertices, vertexCount, indices, indexCount, first, second)) {
+    droplets->BeginDraws(context.panel->Commands());
+    if (!droplets->DrawTexturedUV2(vertices, vertexCount, indices, indexCount, first, second)) {
         Fail("could not record the screen droplets");
         return;
     }

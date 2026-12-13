@@ -93,10 +93,10 @@ void Transition(VkCommandBuffer commands, VkImage image, VkImageLayout before, V
 
 struct Panel::GpuTrace {
     struct Sample {
-        uint64_t startNs = 0, fenceWaitNs = 0, acquireNs = 0;
+        uint64_t frameNumber = 0, startNs = 0, fenceWaitNs = 0, acquireNs = 0;
         uint64_t submitNs = 0, presentNs = 0, presentEndNs = 0, gpuTicks = 0;
         VkResult result = VK_NOT_READY;
-        bool gameplay = false, gpuValid = false;
+        bool gameplay = false, gpuValid = false, submitted = false;
     };
 
     static constexpr size_t Capacity = 32768;
@@ -114,36 +114,39 @@ struct Panel::GpuTrace {
 #endif
     }
 
-    void Save()
+    void Save(Sample &sample)
     {
         if (rows.size() < Capacity)
             rows.push_back(sample);
         else
             ++dropped;
         sample = {};
-        submitted = false;
     }
 
-    void Retire(VkDevice device, bool completed)
+    void Retire(VkDevice device, unsigned slot, bool completed)
     {
-        if (!submitted)
+        auto &sample = active[slot];
+        if (!sample.submitted)
             return;
         if (completed) {
             uint64_t values[4]{};
             const auto flags = VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT;
             // The existing frame fence has signaled, so do not pass WAIT_BIT.
-            if (vkGetQueryPoolResults(device, pool, 0, 2, sizeof(values), values,
+            if (vkGetQueryPoolResults(device, pool, slot * 2, 2, sizeof(values), values,
                                      2 * sizeof(uint64_t), flags) == VK_SUCCESS && values[1] && values[3]) {
                 const auto mask = validBits == 64 ? UINT64_MAX : (uint64_t(1) << validBits) - 1;
                 sample.gpuTicks = (values[2] - values[0]) & mask;
                 sample.gpuValid = true;
             }
         }
-        Save();
+        Save(sample);
     }
 
-    void Flush() const
+    void Flush()
     {
+        std::sort(rows.begin(), rows.end(), [](const Sample &a, const Sample &b) {
+            return a.frameNumber < b.frameNumber;
+        });
         FILE *file = std::fopen(filename.c_str(), "wx");
         if (!file) {
             std::perror("RE3_VK_GPU_TRACE");
@@ -158,7 +161,7 @@ struct Panel::GpuTrace {
             const auto &r = rows[i];
             std::fprintf(file, "%zu,%s,%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64
                          ",%" PRIu64 ",%" PRIu64 ",%d,%d,%" PRIu64 ",%" PRIu64 "\n",
-                         i, r.gameplay ? "gameplay" : "startup", r.startNs, r.presentEndNs,
+                         size_t(r.frameNumber), r.gameplay ? "gameplay" : "startup", r.startNs, r.presentEndNs,
                          r.fenceWaitNs, r.acquireNs, r.submitNs, r.presentNs, int(r.result), int(r.gpuValid),
                          r.gpuTicks, uint64_t(double(r.gpuTicks) * periodNs + 0.5));
         }
@@ -169,15 +172,16 @@ struct Panel::GpuTrace {
 
     std::string filename;
     std::vector<Sample> rows;
-    Sample sample;
+    std::array<Sample, 2> active{};
+    uint64_t nextFrameNumber = 0;
     VkQueryPool pool = VK_NULL_HANDLE;
     uint32_t validBits = 0;
     float periodNs = 0;
     size_t dropped = 0;
-    bool submitted = false, gameplay = false;
+    bool gameplay = false;
 };
 
-Panel::Panel() = default;
+Panel::Panel(unsigned frameSlots) : frameSlotCount(frameSlots == 2 ? 2 : 1) {}
 
 void Panel::OpenGpuTrace()
 {
@@ -198,7 +202,7 @@ void Panel::OpenGpuTrace()
     auto trace = std::make_unique<GpuTrace>(filename);
     VkQueryPoolCreateInfo info{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
     info.queryType = VK_QUERY_TYPE_TIMESTAMP;
-    info.queryCount = 2;
+    info.queryCount = frameSlotCount * 2;
     if (!Check(vkCreateQueryPool(device, &info, nullptr, &trace->pool), "GPU timestamp query pool"))
         return;
     trace->validBits = queues[family].timestampValidBits;
@@ -217,25 +221,28 @@ Panel::~Panel()
     if (device) {
         const auto idle = vkDeviceWaitIdle(device);
         if (gpuTrace) {
-            gpuTrace->Retire(device, idle == VK_SUCCESS);
+            for (unsigned slot = 0; slot < frameSlotCount; ++slot)
+                gpuTrace->Retire(device, slot, idle == VK_SUCCESS);
             vkDestroyQueryPool(device, gpuTrace->pool, nullptr);
             gpuTrace->Flush();
         }
-        if (depthView)
-            vkDestroyImageView(device, depthView, nullptr);
-        if (depthImage)
-            vkDestroyImage(device, depthImage, nullptr);
-        if (depthMemory)
-            vkFreeMemory(device, depthMemory, nullptr);
+        for (auto &frame : frames) {
+            if (frame.pool)
+                vkDestroyCommandPool(device, frame.pool, nullptr);
+            if (frame.depthView)
+                vkDestroyImageView(device, frame.depthView, nullptr);
+            if (frame.depthImage)
+                vkDestroyImage(device, frame.depthImage, nullptr);
+            if (frame.depthMemory)
+                vkFreeMemory(device, frame.depthMemory, nullptr);
+            if (frame.acquired)
+                vkDestroySemaphore(device, frame.acquired, nullptr);
+            if (frame.fence)
+                vkDestroyFence(device, frame.fence, nullptr);
+        }
         for (const auto semaphore : rendered)
             if (semaphore)
                 vkDestroySemaphore(device, semaphore, nullptr);
-        if (acquired)
-            vkDestroySemaphore(device, acquired, nullptr);
-        if (frameFence)
-            vkDestroyFence(device, frameFence, nullptr);
-        if (pool)
-            vkDestroyCommandPool(device, pool, nullptr);
         for (const auto view : views)
             if (view)
                 vkDestroyImageView(device, view, nullptr);
@@ -261,7 +268,7 @@ bool Panel::Open(VkExtent2D requestedExtent, uint32_t refreshMilliHz)
     info.ppEnabledExtensionNames = extensions;
     return Check(vkCreateInstance(&info, nullptr, &instance), "vkCreateInstance") &&
            OpenDisplay(requestedExtent, refreshMilliHz) && OpenDevice() &&
-           OpenSwapchain() && OpenDepth() && OpenCommands();
+           OpenSwapchain() && OpenFrames();
 }
 
 #ifdef RE3_NATIVE_VULKAN
@@ -302,7 +309,7 @@ bool Panel::OpenWindow(SDL_Window *window)
         physical = gpu;
         std::fprintf(stderr, "Vulkan %s, %ux%u on SDL window surface\n", properties.deviceName,
                      extent.width, extent.height);
-        return OpenDevice() && OpenSwapchain() && OpenDepth() && OpenCommands();
+        return OpenDevice() && OpenSwapchain() && OpenFrames();
     }
     std::fputs("No Vulkan 1.3 graphics queue supports the SDL window surface\n", stderr);
     return false;
@@ -477,7 +484,7 @@ bool Panel::OpenSwapchain()
     return true;
 }
 
-bool Panel::OpenDepth()
+bool Panel::OpenFrames()
 {
     for (const auto candidate : {VK_FORMAT_D32_SFLOAT, VK_FORMAT_D16_UNORM}) {
         VkFormatProperties properties{};
@@ -490,6 +497,15 @@ bool Panel::OpenDepth()
     if (depthFormat == VK_FORMAT_UNDEFINED)
         return false;
 
+    for (unsigned slot = 0; slot < frameSlotCount; ++slot)
+        if (!OpenDepth(frames[slot]) || !OpenCommands(frames[slot]))
+            return false;
+    OpenGpuTrace();
+    return true;
+}
+
+bool Panel::OpenDepth(Frame &frame)
+{
     VkImageCreateInfo image{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     image.imageType = VK_IMAGE_TYPE_2D;
     image.format = depthFormat;
@@ -498,11 +514,11 @@ bool Panel::OpenDepth()
     image.samples = VK_SAMPLE_COUNT_1_BIT;
     image.tiling = VK_IMAGE_TILING_OPTIMAL;
     image.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
-    if (!Check(vkCreateImage(device, &image, nullptr, &depthImage), "depth image"))
+    if (!Check(vkCreateImage(device, &image, nullptr, &frame.depthImage), "depth image"))
         return false;
 
     VkMemoryRequirements size{};
-    vkGetImageMemoryRequirements(device, depthImage, &size);
+    vkGetImageMemoryRequirements(device, frame.depthImage, &size);
     VkPhysicalDeviceMemoryProperties memory{};
     vkGetPhysicalDeviceMemoryProperties(physical, &memory);
     uint32_t type = 0;
@@ -515,44 +531,43 @@ bool Panel::OpenDepth()
     VkMemoryAllocateInfo allocate{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
     allocate.allocationSize = size.size;
     allocate.memoryTypeIndex = type;
-    if (!Check(vkAllocateMemory(device, &allocate, nullptr, &depthMemory), "depth memory") ||
-        !Check(vkBindImageMemory(device, depthImage, depthMemory, 0), "bind depth memory"))
+    if (!Check(vkAllocateMemory(device, &allocate, nullptr, &frame.depthMemory), "depth memory") ||
+        !Check(vkBindImageMemory(device, frame.depthImage, frame.depthMemory, 0), "bind depth memory"))
         return false;
 
     VkImageViewCreateInfo view{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
-    view.image = depthImage;
+    view.image = frame.depthImage;
     view.viewType = VK_IMAGE_VIEW_TYPE_2D;
     view.format = depthFormat;
     view.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1};
-    return Check(vkCreateImageView(device, &view, nullptr, &depthView), "depth view");
+    return Check(vkCreateImageView(device, &view, nullptr, &frame.depthView), "depth view");
 }
 
-bool Panel::OpenCommands()
+bool Panel::OpenCommands(Frame &frame)
 {
     VkCommandPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
     poolInfo.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
     poolInfo.queueFamilyIndex = family;
-    if (!Check(vkCreateCommandPool(device, &poolInfo, nullptr, &pool), "vkCreateCommandPool"))
+    if (!Check(vkCreateCommandPool(device, &poolInfo, nullptr, &frame.pool), "vkCreateCommandPool"))
         return false;
     VkCommandBufferAllocateInfo allocate{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
-    allocate.commandPool = pool;
+    allocate.commandPool = frame.pool;
     allocate.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
     allocate.commandBufferCount = 1;
     VkSemaphoreCreateInfo semaphore{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
     VkFenceCreateInfo fence{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
     fence.flags = VK_FENCE_CREATE_SIGNALED_BIT;
-    if (!Check(vkAllocateCommandBuffers(device, &allocate, &commands), "vkAllocateCommandBuffers") ||
-        !Check(vkCreateSemaphore(device, &semaphore, nullptr, &acquired), "acquire semaphore") ||
-        !Check(vkCreateFence(device, &fence, nullptr, &frameFence), "frame fence"))
+    if (!Check(vkAllocateCommandBuffers(device, &allocate, &frame.commands), "vkAllocateCommandBuffers") ||
+        !Check(vkCreateSemaphore(device, &semaphore, nullptr, &frame.acquired), "acquire semaphore") ||
+        !Check(vkCreateFence(device, &fence, nullptr, &frame.fence), "frame fence"))
         return false;
-    OpenGpuTrace();
     return true;
 }
 
 VkCommandBuffer Panel::AllocateSecondary()
 {
     VkCommandBufferAllocateInfo info{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
-    info.commandPool = pool;
+    info.commandPool = frames[frameSlot].pool;
     info.level = VK_COMMAND_BUFFER_LEVEL_SECONDARY;
     info.commandBufferCount = 1;
     VkCommandBuffer secondary = VK_NULL_HANDLE;
@@ -562,37 +577,42 @@ VkCommandBuffer Panel::AllocateSecondary()
 
 bool Panel::BeginFrame()
 {
+    frameSlot = nextFrameSlot;
+    nextFrameSlot = (frameSlot + 1) % frameSlotCount;
+    auto &frame = frames[frameSlot];
     const auto start = gpuTrace ? GpuTrace::Now() : 0;
-    if (!Check(vkWaitForFences(device, 1, &frameFence, VK_TRUE, UINT64_MAX), "frame fence wait"))
+    if (!Check(vkWaitForFences(device, 1, &frame.fence, VK_TRUE, UINT64_MAX), "frame fence wait"))
         return false;
     uint64_t acquireStart = 0;
     if (gpuTrace) {
         const auto waited = GpuTrace::Now() - start;
-        gpuTrace->Retire(device, true);
-        gpuTrace->sample.startNs = start;
-        gpuTrace->sample.fenceWaitNs = waited;
-        gpuTrace->sample.gameplay = gpuTrace->gameplay;
+        gpuTrace->Retire(device, frameSlot, true);
+        auto &sample = gpuTrace->active[frameSlot];
+        sample.frameNumber = gpuTrace->nextFrameNumber++;
+        sample.startNs = start;
+        sample.fenceWaitNs = waited;
+        sample.gameplay = gpuTrace->gameplay;
         acquireStart = GpuTrace::Now();
     }
-    const auto result = vkAcquireNextImageKHR(device, swapchain, UINT64_MAX, acquired, VK_NULL_HANDLE, &imageIndex);
+    const auto result = vkAcquireNextImageKHR(device, swapchain, UINT64_MAX, frame.acquired, VK_NULL_HANDLE, &imageIndex);
     if (gpuTrace)
-        gpuTrace->sample.acquireNs = GpuTrace::Now() - acquireStart;
+        gpuTrace->active[frameSlot].acquireNs = GpuTrace::Now() - acquireStart;
     if ((result != VK_SUBOPTIMAL_KHR && !Check(result, "vkAcquireNextImageKHR")) ||
-        !Check(vkResetCommandBuffer(commands, 0), "command buffer reset"))
+        !Check(vkResetCommandBuffer(frame.commands, 0), "command buffer reset"))
         return false;
     VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    if (!Check(vkBeginCommandBuffer(commands, &begin), "vkBeginCommandBuffer"))
+    if (!Check(vkBeginCommandBuffer(frame.commands, &begin), "vkBeginCommandBuffer"))
         return false;
     if (gpuTrace) {
-        vkCmdResetQueryPool(commands, gpuTrace->pool, 0, 2);
-        vkCmdWriteTimestamp(commands, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, gpuTrace->pool, 0);
+        vkCmdResetQueryPool(frame.commands, gpuTrace->pool, frameSlot * 2, 2);
+        vkCmdWriteTimestamp(frame.commands, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, gpuTrace->pool, frameSlot * 2);
     }
-    Transition(commands, images[imageIndex], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+    Transition(frame.commands, images[imageIndex], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
                0, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
     copiedColor = false;
-    Transition(commands, depthImage, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+    Transition(frame.commands, frame.depthImage, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
                VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
                VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
                0, VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
@@ -604,7 +624,7 @@ bool Panel::CopyColorSamples(VkBuffer destination, VkDeviceSize offset, VkOffset
 {
     if (!canCopyColor)
         return false;
-    Transition(commands, images[imageIndex], VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+    Transition(Commands(), images[imageIndex], VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
                VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT);
     VkBufferImageCopy pixels[2]{};
@@ -615,11 +635,11 @@ bool Panel::CopyColorSamples(VkBuffer destination, VkDeviceSize offset, VkOffset
     pixels[0].bufferOffset = offset;
     pixels[1].bufferOffset = offset + 4;
     pixels[1].imageOffset = {sample.x, sample.y, 0};
-    vkCmdCopyImageToBuffer(commands, images[imageIndex], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, destination, 2, pixels);
+    vkCmdCopyImageToBuffer(Commands(), images[imageIndex], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, destination, 2, pixels);
     VkMemoryBarrier barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
     barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
     barrier.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
-    vkCmdPipelineBarrier(commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0,
+    vkCmdPipelineBarrier(Commands(), VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0,
                          1, &barrier, 0, nullptr, 0, nullptr);
     copiedColor = true;
     return true;
@@ -627,35 +647,37 @@ bool Panel::CopyColorSamples(VkBuffer destination, VkDeviceSize offset, VkOffset
 
 bool Panel::Present()
 {
-    Transition(commands, images[imageIndex],
+    auto &frame = frames[frameSlot];
+    Transition(frame.commands, images[imageIndex],
                copiedColor ? VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
                copiedColor ? VK_PIPELINE_STAGE_TRANSFER_BIT : VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
                VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
                copiedColor ? VK_ACCESS_TRANSFER_READ_BIT : VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, 0);
     if (gpuTrace)
-        vkCmdWriteTimestamp(commands, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, gpuTrace->pool, 1);
-    if (!Check(vkEndCommandBuffer(commands), "vkEndCommandBuffer"))
+        vkCmdWriteTimestamp(frame.commands, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, gpuTrace->pool, frameSlot * 2 + 1);
+    if (!Check(vkEndCommandBuffer(frame.commands), "vkEndCommandBuffer"))
         return false;
     const VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
     VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
     submit.waitSemaphoreCount = 1;
-    submit.pWaitSemaphores = &acquired;
+    submit.pWaitSemaphores = &frame.acquired;
     submit.pWaitDstStageMask = &waitStage;
     submit.commandBufferCount = 1;
-    submit.pCommandBuffers = &commands;
+    submit.pCommandBuffers = &frame.commands;
     submit.signalSemaphoreCount = 1;
     submit.pSignalSemaphores = &rendered[imageIndex];
-    if (!Check(vkResetFences(device, 1, &frameFence), "frame fence reset"))
+    if (!Check(vkResetFences(device, 1, &frame.fence), "frame fence reset"))
         return false;
     const auto submitStart = gpuTrace ? GpuTrace::Now() : 0;
-    const auto submitted = vkQueueSubmit(queue, 1, &submit, frameFence);
+    const auto submitted = vkQueueSubmit(queue, 1, &submit, frame.fence);
     if (gpuTrace) {
-        gpuTrace->sample.submitNs = GpuTrace::Now() - submitStart;
-        gpuTrace->sample.result = submitted;
-        gpuTrace->submitted = submitted == VK_SUCCESS;
-        if (!gpuTrace->submitted)
-            gpuTrace->Save();
+        auto &sample = gpuTrace->active[frameSlot];
+        sample.submitNs = GpuTrace::Now() - submitStart;
+        sample.result = submitted;
+        sample.submitted = submitted == VK_SUCCESS;
+        if (!sample.submitted)
+            gpuTrace->Save(sample);
     }
     if (!Check(submitted, "vkQueueSubmit"))
         return false;
@@ -668,9 +690,10 @@ bool Panel::Present()
     const auto presentStart = gpuTrace ? GpuTrace::Now() : 0;
     const auto result = vkQueuePresentKHR(queue, &present);
     if (gpuTrace) {
-        gpuTrace->sample.presentEndNs = GpuTrace::Now();
-        gpuTrace->sample.presentNs = gpuTrace->sample.presentEndNs - presentStart;
-        gpuTrace->sample.result = result;
+        auto &sample = gpuTrace->active[frameSlot];
+        sample.presentEndNs = GpuTrace::Now();
+        sample.presentNs = sample.presentEndNs - presentStart;
+        sample.result = result;
     }
     return result == VK_SUBOPTIMAL_KHR || Check(result, "vkQueuePresentKHR");
 }
