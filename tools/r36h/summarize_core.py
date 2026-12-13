@@ -141,6 +141,22 @@ def summarize(rows, cap, start, duration, require_control):
             "cd_wait_count": sum(int(row["cd_wait_count"]) for row in window),
             "max_pending_after_update": max(int(row["stream_pending"]) for row in window),
         }
+        stages = ("request", "evict", "load")
+        for stage in stages:
+            field = f"stream_{stage}_ns"
+            if field in first:
+                report["streaming"][f"{stage}_ms"] = percentiles_ms(window, field)
+        if all(f"stream_{stage}_ns" in first for stage in stages):
+            slowest = sorted(window, key=lambda row: int(row["stream_ns"]), reverse=True)[:5]
+            report["streaming"]["slowest_updates"] = [
+                {
+                    "frame": int(row["frame"]),
+                    "update_ms": int(row["stream_ns"]) / 1_000_000,
+                    "cd_wait_ms": int(row["cd_wait_ns"]) / 1_000_000,
+                    **{f"{stage}_ms": int(row[f"stream_{stage}_ns"]) / 1_000_000 for stage in stages},
+                }
+                for row in slowest
+            ]
     if "render_list_ns" in first and "scene_draw_ns" in first:
         report["render_breakdown_ms"] = {
             "list_and_pre_render": percentiles_ms(window, "render_list_ns"),

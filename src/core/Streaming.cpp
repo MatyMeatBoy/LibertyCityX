@@ -327,14 +327,24 @@ CStreaming::Update(void)
 	if(CTimer::GetIsPaused())
 		return;
 
-	train = FindPlayerTrain();
-	if(train && train->GetPosition().z < 0.0f){
-		RequestSubway();
-		requestedSubway = true;
-	}else if(!ms_disableStreaming)
-		AddModelsToRequestList(TheCamera.GetPosition());
+	{
+#ifdef __linux__
+		FrameProbe::Section profile(FrameProbe::Phase::StreamRequest);
+#endif
+		train = FindPlayerTrain();
+		if(train && train->GetPosition().z < 0.0f){
+			RequestSubway();
+			requestedSubway = true;
+		}else if(!ms_disableStreaming)
+			AddModelsToRequestList(TheCamera.GetPosition());
+	}
 
-	DeleteFarAwayRwObjects(TheCamera.GetPosition());
+	{
+#ifdef __linux__
+		FrameProbe::Section profile(FrameProbe::Phase::StreamEvict);
+#endif
+		DeleteFarAwayRwObjects(TheCamera.GetPosition());
+	}
 
 	if(!ms_disableStreaming &&
 	   !CCutsceneMgr::IsRunning() &&
@@ -350,7 +360,12 @@ CStreaming::Update(void)
 		StreamZoneModels(FindPlayerCoors());
 	}
 
-	LoadRequestedModels();
+	{
+#ifdef __linux__
+		FrameProbe::Section profile(FrameProbe::Phase::StreamLoad);
+#endif
+		LoadRequestedModels();
+	}
 
 #ifndef MASTER
 	if (CPad::GetPad(1)->GetLeftShoulder1JustDown() && CPad::GetPad(1)->GetRightShoulder1() && CPad::GetPad(1)->GetRightShoulder2())

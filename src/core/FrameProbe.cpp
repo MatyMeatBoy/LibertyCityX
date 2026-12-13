@@ -31,6 +31,7 @@ uint64 Now()
 struct Sample {
 	uint64 begin, game, audio, render, present, end;
 	uint64 streaming, cdWait;
+	uint64 streamRequest, streamEvict, streamLoad;
 	uint32 cdWaitCount;
 	int32 streamPending;
 	uint64 renderList, sceneDraw;
@@ -87,12 +88,14 @@ struct Trace {
 				"vehicle_vx,vehicle_vy,vehicle_vz,vehicle_health,vehicle_contact_ms,contacts,impulse,"
 				"accelerate,brake,steering,stream_ns,cd_wait_ns,cd_wait_count,stream_pending,"
 				"render_list_ns,scene_draw_ns,present_end_ns,collision_steps,collision_checks,collision_rollbacks,"
-				"collision_early_rollbacks,collision_blocker_type,collision_blocker_model\n");
+				"collision_early_rollbacks,collision_blocker_type,collision_blocker_model,"
+				"stream_request_ns,stream_evict_ns,stream_load_ns\n");
 		for (const Sample &s : samples) {
 			fprintf(file, "%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64
 					",%u,%u,%u,%.4f,%u,%d,%d,%d,%d,%d,%d,%d,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f"
 					",%.6f,%.6f,%.6f,%.4f,%u,%d,%.6f,%d,%d,%d,%" PRIu64 ",%" PRIu64 ",%u,%d"
-					",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%u,%u,%u,%u,%d,%d\n",
+					",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%u,%u,%u,%u,%d,%d"
+					",%" PRIu64 ",%" PRIu64 ",%" PRIu64 "\n",
 					uint64_t(s.begin), uint64_t(s.game), uint64_t(s.audio), uint64_t(s.render),
 					uint64_t(s.present), uint64_t(s.end), s.gameMs, s.frame, s.logical, s.stepMs, s.missionStepMs,
 					s.paused, s.menu, s.cutscene, s.controls, s.mission, s.hasPlayer, s.vehicle,
@@ -103,7 +106,8 @@ struct Trace {
 					uint64_t(s.streaming), uint64_t(s.cdWait), s.cdWaitCount, s.streamPending,
 					uint64_t(s.renderList), uint64_t(s.sceneDraw), uint64_t(s.presentEnd),
 					s.collisionSteps, s.collisionChecks, s.collisionRollbacks, s.collisionEarlyRollbacks,
-					s.collisionBlockerType, s.collisionBlockerModel);
+					s.collisionBlockerType, s.collisionBlockerModel,
+					uint64_t(s.streamRequest), uint64_t(s.streamEvict), uint64_t(s.streamLoad));
 		}
 		fprintf(file, "# samples=%zu rejected=%zu cap=%d\n", samples.size(), rejected, RsGlobal.maxFPS);
 		if (ferror(file))
@@ -151,6 +155,15 @@ FrameProbe::Section::~Section()
 	case Phase::Streaming:
 		probe->streamingNs += elapsed;
 		probe->streamPending = CStreaming::ms_numModelsRequested;
+		break;
+	case Phase::StreamRequest:
+		probe->streamRequestNs += elapsed;
+		break;
+	case Phase::StreamEvict:
+		probe->streamEvictNs += elapsed;
+		break;
+	case Phase::StreamLoad:
+		probe->streamLoadNs += elapsed;
 		break;
 	case Phase::CdWait:
 		probe->cdWaitNs += elapsed;
@@ -230,6 +243,9 @@ FrameProbe::~FrameProbe()
 	s.collisionBlockerType = collisionBlockerType;
 	s.collisionBlockerModel = collisionBlockerModel;
 	s.streaming = streamingNs;
+	s.streamRequest = streamRequestNs;
+	s.streamEvict = streamEvictNs;
+	s.streamLoad = streamLoadNs;
 	s.cdWait = cdWaitNs;
 	s.cdWaitCount = cdWaitCount;
 	s.streamPending = streamPending;
