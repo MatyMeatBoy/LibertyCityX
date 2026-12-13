@@ -94,12 +94,17 @@ bool ConvertMip(const TextureSource &source, uint32_t level, VkExtent3D extent, 
     const auto &input = source.levels[level];
     const uint32_t pixelBytes = BytesPerPixel(source.pixels);
     const size_t pitch = input.rowPitch ? input.rowPitch : size_t(extent.width) * pixelBytes;
+    const size_t rgbaRowBytes = size_t(extent.width) * 4;
+    if (source.pixels == TexturePixels::Rgba8 && !source.bottomUp && pitch == rgbaRowBytes) {
+        std::memcpy(output, input.pixels, rgbaRowBytes * extent.height);
+        return true;
+    }
     for (uint32_t y = 0; y < extent.height; ++y) {
         const uint32_t row = source.bottomUp ? extent.height - 1 - y : y;
         const auto *pixels = input.pixels + size_t(row) * pitch;
         if (source.pixels == TexturePixels::Rgba8) {
-            std::memcpy(output, pixels, size_t(extent.width) * 4);
-            output += size_t(extent.width) * 4;
+            std::memcpy(output, pixels, rgbaRowBytes);
+            output += rgbaRowBytes;
             continue;
         }
         for (uint32_t x = 0; x < extent.width; ++x, output += 4, pixels += pixelBytes) {
