@@ -10,6 +10,7 @@
 #include <cinttypes>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <ctime>
 #include <limits>
 #include <string>
@@ -447,9 +448,12 @@ bool Panel::OpenSwapchain()
         extent = caps.currentExtent;
     VkSwapchainCreateInfoKHR info{VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR};
     info.surface = surface;
-    info.minImageCount = caps.minImageCount + 1;
-    if (caps.maxImageCount && info.minImageCount > caps.maxImageCount)
-        info.minImageCount = caps.maxImageCount;
+    const uint32_t maximum = caps.maxImageCount ? caps.maxImageCount : UINT32_MAX;
+    const uint32_t baseline = caps.minImageCount < maximum ? caps.minImageCount + 1 : caps.minImageCount;
+    const char *extra = std::getenv("RE3_VK_SWAPCHAIN_EXTRA_IMAGE");
+    const bool extraRequested = extra && std::strcmp(extra, "1") == 0;
+    const uint32_t requested = extraRequested && baseline < maximum ? baseline + 1 : baseline;
+    info.minImageCount = requested;
     info.imageFormat = format;
     info.imageColorSpace = chosen.colorSpace;
     info.imageExtent = extent;
@@ -464,8 +468,20 @@ bool Panel::OpenSwapchain()
     info.compositeAlpha = VkCompositeAlphaFlagBitsKHR(caps.supportedCompositeAlpha & (0u - caps.supportedCompositeAlpha));
     info.presentMode = VK_PRESENT_MODE_FIFO_KHR;
     info.clipped = VK_TRUE;
-    if (!Check(vkCreateSwapchainKHR(device, &info, nullptr, &swapchain), "vkCreateSwapchainKHR") ||
-        !EnumerateList(images, [&](auto count, auto out) { return vkGetSwapchainImagesKHR(device, swapchain, count, out); }))
+    VkSwapchainKHR created = VK_NULL_HANDLE;
+    auto result = vkCreateSwapchainKHR(device, &info, nullptr, &created);
+    if (requested != baseline && (result == VK_ERROR_OUT_OF_HOST_MEMORY ||
+        result == VK_ERROR_OUT_OF_DEVICE_MEMORY || result == VK_ERROR_INITIALIZATION_FAILED)) {
+        std::fprintf(stderr, "Vulkan swapchain: extra image rejected (VkResult %d), retrying with %u images\n",
+                     int(result), baseline);
+        info.minImageCount = baseline;
+        created = VK_NULL_HANDLE;
+        result = vkCreateSwapchainKHR(device, &info, nullptr, &created);
+    }
+    if (!Check(result, "vkCreateSwapchainKHR"))
+        return false;
+    swapchain = created;
+    if (!EnumerateList(images, [&](auto count, auto out) { return vkGetSwapchainImagesKHR(device, swapchain, count, out); }))
         return false;
 
     views.resize(images.size());
@@ -481,6 +497,12 @@ bool Panel::OpenSwapchain()
             !Check(vkCreateSemaphore(device, &semaphore, nullptr, &rendered[i]), "swapchain image semaphore"))
             return false;
     }
+    std::fprintf(stderr, "Vulkan swapchain: mode=FIFO min=%u max=%u baseline=%u extra=%u requested=%u "
+                         "used_request=%u actual=%zu color_views=%zu render_semaphores=%zu "
+                         "frame_slots=%u extent=%ux%u format=%d\n",
+                 caps.minImageCount, caps.maxImageCount, baseline, unsigned(extraRequested), requested,
+                 info.minImageCount, images.size(), views.size(), rendered.size(),
+                 frameSlotCount, extent.width, extent.height, int(format));
     return true;
 }
 
