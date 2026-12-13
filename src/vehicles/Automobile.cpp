@@ -1000,18 +1000,34 @@ CAutomobile::ProcessControl(void)
 					printf("m_bSirenOrAlarm toggled to %d\n", m_bSirenOrAlarm);
 				}
 			}else if(UsesSiren(GetModelIndex())){
-				if(Pads[0].bHornHistory[Pads[0].iCurrHornHistory]){
-					if(Pads[0].bHornHistory[(Pads[0].iCurrHornHistory+CPad::HORNHISTORY_SIZE-1) % CPad::HORNHISTORY_SIZE] &&
-					   Pads[0].bHornHistory[(Pads[0].iCurrHornHistory+CPad::HORNHISTORY_SIZE-2) % CPad::HORNHISTORY_SIZE])
-						m_nCarHornTimer = 1;
-					else
-						m_nCarHornTimer = 0;
-				}else if(Pads[0].bHornHistory[(Pads[0].iCurrHornHistory+CPad::HORNHISTORY_SIZE-1) % CPad::HORNHISTORY_SIZE] &&
-				         !Pads[0].bHornHistory[(Pads[0].iCurrHornHistory+1) % CPad::HORNHISTORY_SIZE]){
-					m_nCarHornTimer = 0;
-					m_bSirenOrAlarm = !m_bSirenOrAlarm;
-				}else
-					m_nCarHornTimer = 0;
+				static const CAutomobile *hornVehicle = nil;
+				static uint32 hornPressedAt;
+				static uint32 hornLastFrame;
+				static bool hornPending;
+				constexpr uint32 hornHoldMs = 150;
+				CPad &pad = Pads[0];
+				const uint32 now = CTimer::GetTimeInMilliseconds();
+				const uint32 frame = CTimer::GetFrameCounter();
+
+				// A missed control update cancels the pending press.
+				if(hornVehicle != this || frame - hornLastFrame > 1 || pad.ArePlayerControlsDisabled()){
+					hornVehicle = this;
+					hornPending = false;
+				}
+				hornLastFrame = frame;
+				if(pad.HornJustDown()){
+					hornPressedAt = now;
+					hornPending = true;
+				}
+
+				const bool pressed = pad.GetHorn();
+				const uint32 heldMs = now - hornPressedAt;
+				m_nCarHornTimer = hornPending && pressed && heldMs >= hornHoldMs;
+				if(hornPending && !pressed){
+					if(heldMs < hornHoldMs)
+						m_bSirenOrAlarm = !m_bSirenOrAlarm;
+					hornPending = false;
+				}
 			}else if(GetModelIndex() != MI_YARDIE && !CVehicle::bCheat3){
 				if(Pads[0].GetHorn())
 					m_nCarHornTimer = 1;
