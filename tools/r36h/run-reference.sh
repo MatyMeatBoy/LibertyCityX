@@ -156,6 +156,21 @@ env HOME="$profile/home" XDG_DATA_HOME="$profile/home" XDG_CONFIG_HOME="$profile
     RE3_CAPTURE_PATH="$capture_path" \
     timeout -k 3s "${RE3_REFERENCE_TIMEOUT:-65s}" "$engine" > "$result/game.log" 2>&1
 
+if [ "${RE3_REFERENCE_VERIFY_SAVES:-0}" = 1 ]; then
+    # Keep only checksums from this temporary profile, never its save contents.
+    (
+        cd "$profile/game/userfiles"
+        for save in GTA3sf[1-8].b; do
+            [ -s "$save" ] || continue
+            sha256sum "$save"
+        done
+    ) > "$result/saves.sha256"
+    if [ ! -s "$result/saves.sha256" ]; then
+        printf '%s\n' 'The play session did not produce a save in its temporary profile.' >&2
+        exit 1
+    fi
+fi
+
 # A normal close flushes the enabled probes.
 if [ "$vulkan" = 1 ]; then
     if [ "${RE3_VK_SDL_SURFACE:-0}" = 1 ]; then

@@ -39,6 +39,8 @@ Los tiempos son desde la carga de la sonda. La cabecera conserva el origen en na
 
 ## Criterios de salida para Vulkan
 
+La primera pasada jugable en R36H con Mali-G31 usó salida Vulkan directa, 640 × 480 y modo DRM de 59,936 Hz. El panel volvió a 77,378 Hz al salir. Con el límite de 60, la conducción de siete segundos dio 30,50 retornos/s, p95 de 35,11 ms, p99 de 39,23 ms y máximo de 43,69 ms. El juego registró aceleración, giro, freno y daño por colisión. El p95 del intervalo en GPU fue 18,74 ms y la mediana de espera de valla 14,44 ms. No hubo copias de framebuffer ni interrupciones de cola de OpenAL durante esos siete segundos. Las entradas fueron sintéticas y la partida no llegó al guardado.
+
 La edición final de R36H/R36S debe arrancar desde Ports con Vulkan activo. Mantener el ejecutable GLES de referencia para las comparaciones locales. La prueba `--vulkan-device-probe` comprueba el arranque y la presentación a través de `rw::Device`. Para validar el juego completo, arrancar sin esa opción y comprobar la API efectiva en el registro.
 
 En la prueba visual de Portland en PC, las coronas de farola y luces traseras recuperaron su mezcla aditiva y dejaron de dibujar rectángulos negros. También quedó visible la escena fuera del borde circular del radar, al conservar el color del destino mientras la máscara escribe profundidad. Se comprobó en dos capturas de una pasada Vulkan real que cerró normalmente. La paridad del resto de las escenas y efectos sigue pendiente en Mali.
