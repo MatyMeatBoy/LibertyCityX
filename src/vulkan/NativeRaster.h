@@ -12,9 +12,10 @@ namespace re3::vulkan {
 void RegisterNativeRasterPlugin();
 void InstallNativeRasterDriver();
 
-// The one-frame-in-flight caller must wait for its previous submission first.
-// Record transfers before rendering. Resources remain resident through the next fence.
-VkResult UploadNativeRasters(VkPhysicalDevice physical, VkDevice device, VkCommandBuffer commands);
+// Call before rendering, after waiting for the selected graphics queue frame slot.
+// Keep the frame slot count fixed until ReleaseNativeRasters.
+VkResult UploadNativeRasters(VkPhysicalDevice physical, VkDevice device, VkCommandBuffer commands,
+                             unsigned frameSlot = 0, unsigned frameSlotCount = 1);
 // Call after presenting. RE3_VK_RASTER_TRACE controls collection.
 void RecordNativeRasterFrame(bool gameplay, bool presented);
 // Call before dispatching a new game phase so pending uploads stay in the old phase.

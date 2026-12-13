@@ -42,9 +42,16 @@ struct RasterData
 };
 
 std::unordered_map<Raster *, RasterData> rasters;
-std::vector<std::unique_ptr<TextureStaging>> staging;
-std::vector<std::unique_ptr<Texture>> retired;
-std::vector<std::unique_ptr<CameraRaster>> retiredCameras;
+struct FrameRasters
+{
+    std::vector<std::unique_ptr<TextureStaging>> staging;
+    std::vector<std::unique_ptr<Texture>> retired;
+    std::vector<std::unique_ptr<CameraRaster>> retiredCameras;
+    uint64_t stagingBytes = 0;
+};
+
+std::vector<FrameRasters> rasterFrames;
+unsigned currentRasterFrame = 0;
 std::map<std::pair<uint32_t, uint32_t>, VkSampler> samplers;
 VkDevice samplerDevice = VK_NULL_HANDLE;
 rw::bool32 palettedD3D8Rasters = 1;
@@ -193,10 +200,12 @@ void *DestroyRaster(void *object, rw::int32, rw::int32)
 {
     const auto found = rasters.find(static_cast<Raster *>(object));
     if (found != rasters.end()) {
+        // The last graphics submission (or the one being recorded) covers
+        // every earlier use on this queue.
         if (found->second.gpu)
-            retired.push_back(std::move(found->second.gpu));
+            rasterFrames[currentRasterFrame].retired.push_back(std::move(found->second.gpu));
         if (found->second.camera)
-            retiredCameras.push_back(std::move(found->second.camera));
+            rasterFrames[currentRasterFrame].retiredCameras.push_back(std::move(found->second.camera));
         rasters.erase(found);
     }
     return object;
@@ -383,7 +392,7 @@ VkResult FindCameraRaster(Raster *raster, VkPhysicalDevice physical, VkDevice de
 {
     if (raster && raster->parent != raster)
         raster = raster->parent;
-    if (!raster || raster->width <= 0 || raster->height <= 0 ||
+    if (rasterFrames.empty() || !raster || raster->width <= 0 || raster->height <= 0 ||
         (raster->type != Raster::CAMERATEXTURE && raster->type != Raster::ZBUFFER))
         return VK_ERROR_INITIALIZATION_FAILED;
 
@@ -438,19 +447,28 @@ void InstallNativeRasterDriver()
     driver.rasterToImage = ToImage;
 }
 
-VkResult UploadNativeRasters(VkPhysicalDevice physical, VkDevice device, VkCommandBuffer commands)
+VkResult UploadNativeRasters(VkPhysicalDevice physical, VkDevice device, VkCommandBuffer commands,
+                             unsigned frameSlot, unsigned frameSlotCount)
 {
+    if (frameSlot >= frameSlotCount || (!rasterFrames.empty() && rasterFrames.size() != frameSlotCount))
+        return VK_ERROR_INITIALIZATION_FAILED;
+    if (rasterFrames.empty())
+        rasterFrames.resize(frameSlotCount);
+
+    currentRasterFrame = frameSlot;
+    auto &frame = rasterFrames[frameSlot];
     {
         RasterTimer measure(trace.pending.retireNs);
         if (trace.path) {
-            trace.pending.stagingRetiredBytes += trace.stagingInFlightBytes;
-            trace.pending.stagingRetiredCount += staging.size();
-            trace.pending.rastersRetired += retired.size() + retiredCameras.size();
-            trace.stagingInFlightBytes = 0;
+            trace.pending.stagingRetiredBytes += frame.stagingBytes;
+            trace.pending.stagingRetiredCount += frame.staging.size();
+            trace.pending.rastersRetired += frame.retired.size() + frame.retiredCameras.size();
+            trace.stagingInFlightBytes -= frame.stagingBytes;
         }
-        staging.clear();
-        retired.clear();
-        retiredCameras.clear();
+        frame.stagingBytes = 0;
+        frame.staging.clear();
+        frame.retired.clear();
+        frame.retiredCameras.clear();
     }
     RasterTimer measure(trace.pending.uploadNs);
     samplerDevice = device;
@@ -485,13 +503,16 @@ VkResult UploadNativeRasters(VkPhysicalDevice physical, VkDevice device, VkComma
             ++trace.pending.texturesUploaded;
             trace.pending.textureLevels += texture->LevelCount();
             trace.pending.bytesUploaded += upload->UploadBytes();
+            frame.stagingBytes += upload->AllocatedBytes();
             trace.stagingInFlightBytes += upload->AllocatedBytes();
             trace.pending.stagingPeakBytes = std::max(trace.pending.stagingPeakBytes, trace.stagingInFlightBytes);
         }
+        if (data.gpu)
+            frame.retired.push_back(std::move(data.gpu));
         data.gpu = std::move(texture);
         data.gpuAlpha = data.alpha;
         data.dirty = false;
-        staging.push_back(std::move(upload));
+        frame.staging.push_back(std::move(upload));
     }
     return VK_SUCCESS;
 }
@@ -606,9 +627,8 @@ void ReleaseNativeRasters()
         rw::d3d::isP8supported = palettedD3D8Rasters;
         installed = false;
     }
-    retired.clear();
-    retiredCameras.clear();
-    staging.clear();
+    rasterFrames.clear();
+    currentRasterFrame = 0;
     for (auto &entry : rasters) {
         entry.second.gpu.reset();
         entry.second.camera.reset();
