@@ -38,7 +38,8 @@ public:
         if (file)
             std::fputs("frame,end_ns,gameplay,presented,atomic_ns,immediate_ns,geometry_ns,texture_ns,"
                        "descriptor_ns,pipeline_ns,uniform_ns,record_ns,atomics,immediate_draws,geometry_uploads,"
-                       "texture_lookups,descriptor_lookups,pipeline_lookups,uniform_writes,record_calls,mesh_bytes\n", file);
+                       "texture_lookups,descriptor_lookups,pipeline_lookups,uniform_writes,record_calls,mesh_bytes,"
+                       "packed_hits,packed_entries,packed_bytes\n", file);
     }
 
     void BeginFrame()
@@ -49,10 +50,17 @@ public:
         if (sample) {
             elapsed.fill(0);
             calls.fill(0);
+            packedHits = 0;
         }
     }
 
-    void EndFrame(bool gameplay, bool presented, uint64_t meshBytes)
+    void PackedHit()
+    {
+        if (sample)
+            ++packedHits;
+    }
+
+    void EndFrame(bool gameplay, bool presented, uint64_t meshBytes, size_t packedEntries, size_t packedBytes)
     {
         if (!sample)
             return;
@@ -62,7 +70,7 @@ public:
             std::fprintf(file, ",%llu", (unsigned long long)value);
         for (auto count : calls)
             std::fprintf(file, ",%u", count);
-        std::fprintf(file, ",%llu\n", (unsigned long long)meshBytes);
+        std::fprintf(file, ",%llu,%u,%zu,%zu\n", (unsigned long long)meshBytes, packedHits, packedEntries, packedBytes);
     }
 
     ~NativeWorldTrace()
@@ -81,6 +89,7 @@ private:
     FILE *file = nullptr;
     uint64_t frame = 0;
     bool sample = false;
+    unsigned packedHits = 0;
     std::array<uint64_t, StageCount> elapsed{};
     std::array<unsigned, StageCount> calls{};
 };

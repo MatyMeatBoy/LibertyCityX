@@ -20,6 +20,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <iterator>
+#include <list>
 #include <map>
 #include <memory>
 #include <optional>
@@ -33,6 +35,9 @@ namespace {
 constexpr uint32_t DrawCapacity = 8192;
 constexpr uint32_t SkinDrawCapacity = 1024;
 constexpr VkDeviceSize MeshCapacity = 32 * 1024 * 1024;
+constexpr size_t PackedCapacity = 16 * 1024 * 1024;
+constexpr size_t PackedEntryLimit = 2048;
+constexpr size_t PackedGeometryLimit = 1024 * 1024;
 enum Shader {
     Default, LocalLights, Vehicle, Skin, SkinLocalLights, LightmappedWorld, Rim, RimSkin, Gloss, Immediate3D,
     Environment, EnvironmentLocalLights, BaseShaderCount, ShaderCount = BaseShaderCount * 2
@@ -54,6 +59,14 @@ struct MeshDraw {
 
 struct GeometryDraw {
     std::vector<MeshDraw> meshes;
+};
+
+struct PackedGeometry {
+    std::vector<unsigned char> bytes;
+    GeometryDraw draw;
+    std::list<rw::Geometry *>::iterator age;
+    unsigned meshSerial;
+    size_t accountedBytes;
 };
 
 using ImageBinding = std::pair<VkImageView, VkSampler>;
@@ -90,6 +103,8 @@ struct NativeWorld {
     void StorePipelines() const;
     void Draw(rw::Atomic &atomic);
     bool UploadGeometry(rw::Geometry &geometry, GeometryDraw &output);
+    void ForgetGeometry(rw::Geometry *geometry);
+    void ForgetPackedGeometry(rw::Geometry *geometry);
     bool Stage(const void *source, VkDeviceSize bytes, VkDeviceSize &offset);
     bool DrawImmediate(rw::Camera &camera, const std::array<float, 16> &transform, VkPrimitiveTopology topology,
                        VkDeviceSize vertexOffset, uint32_t vertexCount, const uint16_t *indices, uint32_t indexCount);
@@ -116,11 +131,21 @@ struct NativeWorld {
     std::vector<std::unique_ptr<WorldFrame>> frames;
     WorldFrame *frame = nullptr;
     std::map<PipelineKey, VkPipeline> pipelines;
+    std::unordered_map<rw::Geometry *, PackedGeometry> packedGeometry;
+    std::list<rw::Geometry *> packedAge;
+    size_t packedBytes = 0;
     std::string profilePath;
     size_t warmedPipelines = 0;
 };
 
 std::unique_ptr<NativeWorld> world;
+
+void *DestroyNativeGeometry(void *object, rw::int32, rw::int32)
+{
+    if (world)
+        world->ForgetGeometry(static_cast<rw::Geometry *>(object));
+    return object;
+}
 
 std::array<float, 4> Color(const rw::RGBA &color)
 {
@@ -497,6 +522,23 @@ bool NativeWorld::Stage(const void *source, VkDeviceSize bytes, VkDeviceSize &of
     return true;
 }
 
+void NativeWorld::ForgetPackedGeometry(rw::Geometry *geometry)
+{
+    const auto found = packedGeometry.find(geometry);
+    if (found == packedGeometry.end())
+        return;
+    packedBytes -= found->second.accountedBytes;
+    packedAge.erase(found->second.age);
+    packedGeometry.erase(found);
+}
+
+void NativeWorld::ForgetGeometry(rw::Geometry *geometry)
+{
+    ForgetPackedGeometry(geometry);
+    for (const auto &slot : frames)
+        slot->geometryThisFrame.erase(geometry);
+}
+
 bool NativeWorld::UploadGeometry(rw::Geometry &geometry, GeometryDraw &output)
 {
     NativeWorldTrace::Scope time(trace, NativeWorldTrace::Geometry);
@@ -505,11 +547,34 @@ bool NativeWorld::UploadGeometry(rw::Geometry &geometry, GeometryDraw &output)
         return false;
     if (!geometry.meshHeader)
         geometry.buildMeshes();
+    if (!geometry.meshHeader)
+        return false;
     const auto &header = *geometry.meshHeader;
+    const bool dirty = geometry.lockedSinceInst != 0;
+    const auto packed = packedGeometry.find(&geometry);
+    if (packed != packedGeometry.end()) {
+        if (!dirty && packed->second.meshSerial == header.serialNum) {
+            VkDeviceSize base{};
+            if (!Stage(packed->second.bytes.data(), packed->second.bytes.size(), base))
+                return false;
+            packedAge.splice(packedAge.end(), packedAge, packed->second.age);
+            output = packed->second.draw;
+            for (auto &mesh : output.meshes) {
+                mesh.vertexOffset += base;
+                mesh.indexOffset += base;
+            }
+            trace.PackedHit();
+            return true;
+        }
+        ForgetPackedGeometry(&geometry);
+    }
     const auto *skin = rw::Skin::get(&geometry);
     const bool skinned = skin && skin->numBones > 0 && skin->numBones <= 256 && skin->weights && skin->indices;
     const bool split = skinned && skin->numBones > 64;
     auto offset = (frame->usedMeshBytes + 3) & ~VkDeviceSize(3);
+    if (offset > MeshCapacity)
+        return false;
+    const auto base = offset;
     const auto &morph = geometry.morphTargets[0];
     const auto baseVertex = [&](uint32_t i) {
         WorldVertex value;
@@ -600,6 +665,28 @@ bool NativeWorld::UploadGeometry(rw::Geometry &geometry, GeometryDraw &output)
         offset += bytes;
     }
     frame->usedMeshBytes = offset;
+    geometry.lockedSinceInst = 0;
+    // Frequently edited geometry uses the normal frame staging path. Cache
+    // only complete, compact layouts and keep residency independent of GPU use.
+    const auto bytes = size_t(offset - base);
+    const auto cost = bytes + output.meshes.size() * sizeof(MeshDraw);
+    if (!dirty && !split && bytes && cost <= PackedGeometryLimit) {
+        while (packedBytes > PackedCapacity - cost || packedGeometry.size() >= PackedEntryLimit)
+            ForgetPackedGeometry(packedAge.front());
+        packedAge.push_back(&geometry);
+        PackedGeometry entry;
+        entry.age = std::prev(packedAge.end());
+        entry.meshSerial = header.serialNum;
+        entry.accountedBytes = cost;
+        entry.bytes.assign(frame->meshData + base, frame->meshData + offset);
+        entry.draw = output;
+        for (auto &mesh : entry.draw.meshes) {
+            mesh.vertexOffset -= base;
+            mesh.indexOffset -= base;
+        }
+        packedGeometry.emplace(&geometry, std::move(entry));
+        packedBytes += cost;
+    }
     return true;
 }
 
@@ -736,6 +823,10 @@ void NativeWorld::Draw(rw::Atomic &atomic)
     NativeWorldTrace::Scope time(trace, NativeWorldTrace::Atomic);
     auto &geometry = *atomic.geometry;
     auto geometryIt = frame->geometryThisFrame.find(&geometry);
+    if (geometryIt != frame->geometryThisFrame.end() && geometry.lockedSinceInst) {
+        frame->geometryThisFrame.erase(geometryIt);
+        geometryIt = frame->geometryThisFrame.end();
+    }
     if (geometryIt == frame->geometryThisFrame.end()) {
         GeometryDraw uploaded;
         if (!UploadGeometry(geometry, uploaded))
@@ -1013,6 +1104,12 @@ bool OpenNativeWorld(Panel &panel)
     return true;
 }
 
+bool RegisterNativeWorldGeometryPlugin()
+{
+    constexpr rw::uint32 NativeGeometryPlugin = 0x47333656;
+    return rw::Geometry::registerPlugin(0, NativeGeometryPlugin, nullptr, DestroyNativeGeometry, nullptr) >= 0;
+}
+
 void CloseNativeWorld()
 {
     rw::Atomic::setDefaultRenderOverride(nullptr);
@@ -1028,7 +1125,8 @@ void BeginNativeWorldFrame()
 void RecordNativeWorldFrame(bool gameplay, bool presented)
 {
     if (world && world->frame)
-        world->trace.EndFrame(gameplay, presented, world->frame->usedMeshBytes);
+        world->trace.EndFrame(gameplay, presented, world->frame->usedMeshBytes,
+                              world->packedGeometry.size(), world->packedBytes);
 }
 
 void SetNativeWorldCamera(rw::Camera *camera)

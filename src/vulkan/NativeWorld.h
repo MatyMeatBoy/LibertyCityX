@@ -16,6 +16,7 @@ struct NativeWorldProbeStats {
     unsigned immediate3DDraws = 0;
 };
 bool OpenNativeWorld(Panel &panel);
+bool RegisterNativeWorldGeometryPlugin();
 void CloseNativeWorld();
 void BeginNativeWorldFrame();
 void RecordNativeWorldFrame(bool gameplay, bool presented);

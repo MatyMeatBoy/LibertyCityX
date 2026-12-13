@@ -636,7 +636,7 @@ bool NativeGameRequested()
 bool ConfigureNativeDevice()
 {
     RegisterNativeRasterPlugin();
-    return rw::Engine::setDeviceOverride(&nativeDevice);
+    return RegisterNativeWorldGeometryPlugin() && rw::Engine::setDeviceOverride(&nativeDevice);
 }
 
 bool StartNativeGraphics()
