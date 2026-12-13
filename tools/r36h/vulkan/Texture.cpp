@@ -1,6 +1,7 @@
 #include "Texture.h"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstring>
 #include <limits>
@@ -61,7 +62,9 @@ uint32_t BytesPerPixel(TexturePixels type)
     return 0;
 }
 
-bool SetupCopies(const TextureSource &source, std::vector<VkBufferImageCopy> &copies, size_t &bytes)
+using MipCopies = std::array<VkBufferImageCopy, std::numeric_limits<uint32_t>::digits>;
+
+bool SetupCopies(const TextureSource &source, MipCopies &copies, size_t &bytes)
 {
     const uint32_t pixelBytes = BytesPerPixel(source.pixels);
     if (!pixelBytes || (source.pixels == TexturePixels::Pal8 &&
@@ -81,7 +84,7 @@ bool SetupCopies(const TextureSource &source, std::vector<VkBufferImageCopy> &co
         copy.bufferOffset = bytes;
         copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, level, 0, 1};
         copy.imageExtent = {width, height, 1};
-        copies.push_back(copy);
+        copies[level] = copy;
         bytes += size_t(width) * height * 4;
         width = std::max(width >> 1, 1u);
         height = std::max(height >> 1, 1u);
@@ -211,16 +214,33 @@ void Texture::Reset()
     levelCount = 0;
 }
 
+TextureUploadDevice::TextureUploadDevice(VkPhysicalDevice physical)
+{
+    if (!physical)
+        return;
+    VkPhysicalDeviceProperties properties{};
+    vkGetPhysicalDeviceProperties(physical, &properties);
+    maxImageDimension2D = properties.limits.maxImageDimension2D;
+    VkFormatProperties format{};
+    vkGetPhysicalDeviceFormatProperties(physical, ImageFormat, &format);
+    features = format.optimalTilingFeatures;
+    vkGetPhysicalDeviceMemoryProperties(physical, &memory);
+}
+
 VkResult Texture::Upload(VkPhysicalDevice physical, VkDevice target, VkCommandBuffer commands,
                          const TextureSource &source, TextureStaging &staging, TextureUploadTimes *times)
 {
-    if (!physical || !target || !commands || device || staging.device || !source.extent.width ||
-        !source.extent.height || source.levels.empty())
+    return Upload(TextureUploadDevice(physical), target, commands, source, staging, times);
+}
+
+VkResult Texture::Upload(const TextureUploadDevice &physical, VkDevice target, VkCommandBuffer commands,
+                         const TextureSource &source, TextureStaging &staging, TextureUploadTimes *times)
+{
+    if (!physical.maxImageDimension2D || !target || !commands || device || staging.device ||
+        !source.extent.width || !source.extent.height || source.levels.empty())
         return VK_ERROR_INITIALIZATION_FAILED;
-    VkPhysicalDeviceProperties properties{};
-    vkGetPhysicalDeviceProperties(physical, &properties);
     const uint32_t availableLevels = MipCount(source.extent);
-    if (std::max(source.extent.width, source.extent.height) > properties.limits.maxImageDimension2D ||
+    if (std::max(source.extent.width, source.extent.height) > physical.maxImageDimension2D ||
         source.levels.size() > availableLevels || (source.generateMipmaps && source.levels.size() != 1))
         return VK_ERROR_INITIALIZATION_FAILED;
     const uint32_t count = source.generateMipmaps ? availableLevels : uint32_t(source.levels.size());
@@ -231,12 +251,11 @@ VkResult Texture::Upload(VkPhysicalDevice physical, VkDevice target, VkCommandBu
         required |= VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT;
     if (generate || linear)
         required |= VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
-    VkFormatProperties format{};
-    vkGetPhysicalDeviceFormatProperties(physical, ImageFormat, &format);
-    if ((format.optimalTilingFeatures & required) != required)
+    if ((physical.features & required) != required)
         return VK_ERROR_FORMAT_NOT_SUPPORTED;
 
-    std::vector<VkBufferImageCopy> copies;
+    MipCopies copies;
+    const uint32_t uploadedLevels = uint32_t(source.levels.size());
     size_t bytes = 0;
     if (!SetupCopies(source, copies, bytes))
         return VK_ERROR_INITIALIZATION_FAILED;
@@ -252,8 +271,7 @@ VkResult Texture::Upload(VkPhysicalDevice physical, VkDevice target, VkCommandBu
     Texture fresh;
     TextureStaging pending;
     fresh.device = pending.device = target;
-    VkPhysicalDeviceMemoryProperties memories{};
-    vkGetPhysicalDeviceMemoryProperties(physical, &memories);
+    const auto &memories = physical.memory;
     VkImageCreateInfo imageInfo{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     imageInfo.imageType = VK_IMAGE_TYPE_2D;
     imageInfo.format = ImageFormat;
@@ -321,7 +339,7 @@ VkResult Texture::Upload(VkPhysicalDevice physical, VkDevice target, VkCommandBu
         return result;
     if (times)
         finishPhase(times->stagingAllocationNs);
-    for (uint32_t level = 0; level < copies.size(); ++level) {
+    for (uint32_t level = 0; level < uploadedLevels; ++level) {
         const auto &copy = copies[level];
         if (!ConvertMip(source, level, copy.imageExtent, static_cast<uint8_t *>(mapped) + copy.bufferOffset)) {
             result = VK_ERROR_INITIALIZATION_FAILED;
@@ -344,7 +362,7 @@ VkResult Texture::Upload(VkPhysicalDevice physical, VkDevice target, VkCommandBu
     Barrier(commands, fresh.image, 0, count, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
             VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, VK_ACCESS_TRANSFER_WRITE_BIT);
     vkCmdCopyBufferToImage(commands, pending.buffer, fresh.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                           uint32_t(copies.size()), copies.data());
+                           uploadedLevels, copies.data());
     if (generate)
         GenerateMips(commands, fresh.image, source.extent, count);
     else

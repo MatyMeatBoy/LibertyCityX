@@ -31,6 +31,17 @@ struct TextureSource {
 VkResult CreateTextureSampler(VkDevice device, uint32_t filterAddressing,
                               uint32_t levelCount, VkSampler *sampler);
 
+class TextureUploadDevice {
+public:
+    explicit TextureUploadDevice(VkPhysicalDevice physical);
+
+private:
+    friend class Texture;
+    VkPhysicalDeviceMemoryProperties memory{};
+    uint32_t maxImageDimension2D = 0;
+    VkFormatFeatureFlags features = 0;
+};
+
 struct TextureUploadTimes {
     uint64_t imageSetupNs = 0;
     uint64_t stagingAllocationNs = 0;
@@ -67,6 +78,9 @@ public:
     // Records on a graphics command buffer, outside rendering. Inputs can be freed on return.
     // Use a fresh texture and staging object, and submit on the graphics queue that samples it.
     VkResult Upload(VkPhysicalDevice physical, VkDevice device, VkCommandBuffer commands,
+                    const TextureSource &source, TextureStaging &staging,
+                    TextureUploadTimes *times = nullptr);
+    VkResult Upload(const TextureUploadDevice &physical, VkDevice device, VkCommandBuffer commands,
                     const TextureSource &source, TextureStaging &staging,
                     TextureUploadTimes *times = nullptr);
     VkDescriptorImageInfo Descriptor() const;

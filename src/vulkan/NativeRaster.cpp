@@ -485,6 +485,7 @@ VkResult UploadNativeRasters(VkPhysicalDevice physical, VkDevice device, VkComma
     samplerDevice = device;
     if (!dirtyRasterCount)
         return VK_SUCCESS;
+    const TextureUploadDevice uploadDevice(physical);
     for (auto &entry : rasters) {
         auto &data = entry.second;
         if (!data.dirty || data.locked >= 0)
@@ -503,7 +504,7 @@ VkResult UploadNativeRasters(VkPhysicalDevice physical, VkDevice device, VkComma
         auto texture = std::make_unique<Texture>();
         auto upload = std::make_unique<TextureStaging>();
         TextureUploadTimes times;
-        const VkResult result = texture->Upload(physical, device, commands, source, *upload,
+        const VkResult result = texture->Upload(uploadDevice, device, commands, source, *upload,
                                                 trace.path ? &times : nullptr);
         if (result != VK_SUCCESS) {
             if (trace.path)
