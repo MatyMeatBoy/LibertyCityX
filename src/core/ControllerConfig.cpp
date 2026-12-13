@@ -2709,11 +2709,11 @@ const char *PlayStationButtons[][MAX_CONTROLLERACTIONS] =
 #undef PS2_SQUARE
 
 const char *NintendoSwitchButtons_noIcons[][MAX_CONTROLLERACTIONS] =
-    CONTROLLER_BUTTONS("Y", "A", "B", "X", "L", "ZL", "LS", "R", "ZR", "RS", "BACK");
+    CONTROLLER_BUTTONS("X", "A", "B", "Y", "L", "ZL", "LS", "R", "ZR", "RS", "-");
 
 #ifdef BUTTON_ICONS
 const char *NintendoSwitchButtons[][MAX_CONTROLLERACTIONS] =
-    CONTROLLER_BUTTONS("~T~", "~O~", "~X~", "~Q~", "~K~", "~M~", "~A~", "~J~", "~V~", "~C~", "BACK");
+    CONTROLLER_BUTTONS("~T~", "~O~", "~X~", "~Q~", "~K~", "~M~", "~A~", "~J~", "~V~", "~C~", "-");
 #endif
 
 #undef CONTROLLER_BUTTONS
@@ -2731,12 +2731,10 @@ void CControllerConfigManager::GetWideStringOfCommandKeys(uint16 action, wchar *
 	#ifdef GAMEPAD_MENU
 		switch (FrontEndMenuManager.m_PrefsControllerType)
 		{
-		case CMenuManager::CONTROLLER_DUALSHOCK2:
-		case CMenuManager::CONTROLLER_DUALSHOCK3:
-		case CMenuManager::CONTROLLER_DUALSHOCK4:
+		case CMenuManager::CONTROLLER_PLAYSTATION:
 			Buttons = CFont::ButtonsSlot != -1 ? PlayStationButtons : PlayStationButtons_noIcons;
 			break;
-		case CMenuManager::CONTROLLER_NINTENDO_SWITCH:
+		case CMenuManager::CONTROLLER_NINTENDO:
 			Buttons = CFont::ButtonsSlot != -1 ? NintendoSwitchButtons : NintendoSwitchButtons_noIcons;
 			break;
 		default:
@@ -2749,12 +2747,10 @@ void CControllerConfigManager::GetWideStringOfCommandKeys(uint16 action, wchar *
 #else
 		switch (FrontEndMenuManager.m_PrefsControllerType)
 		{
-		case CMenuManager::CONTROLLER_DUALSHOCK2:
-		case CMenuManager::CONTROLLER_DUALSHOCK3:
-		case CMenuManager::CONTROLLER_DUALSHOCK4:
+		case CMenuManager::CONTROLLER_PLAYSTATION:
 			Buttons = PlayStationButtons_noIcons;
 			break;
-		case CMenuManager::CONTROLLER_NINTENDO_SWITCH:
+		case CMenuManager::CONTROLLER_NINTENDO:
 			Buttons = NintendoSwitchButtons_noIcons;
 			break;
 		default:
@@ -2763,11 +2759,12 @@ void CControllerConfigManager::GetWideStringOfCommandKeys(uint16 action, wchar *
 		}
 #endif
 
-		assert(Buttons[CPad::GetPad(0)->Mode][action] != nil); // we cannot use these
-		AsciiToUnicode(Buttons[CPad::GetPad(0)->Mode][action], wstr);
-
-		CMessages::WideStringCopy(text, wstr, leight);
-		return;
+		const int mode = CPad::GetPad(0)->Mode;
+		if (mode >= 0 && mode < ARRAY_SIZE(XboxButtons_noIcons) && action < MAX_CONTROLLERACTIONS && Buttons[mode][action]) {
+			AsciiToUnicode(Buttons[mode][action], wstr);
+			CMessages::WideStringCopy(text, wstr, leight);
+			return;
+		}
 	}
 #endif
 

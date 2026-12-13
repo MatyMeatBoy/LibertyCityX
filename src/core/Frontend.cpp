@@ -142,11 +142,7 @@ int8 CMenuManager::m_PrefsIslandLoading = ISLAND_LOADING_LOW;
 #endif
 
 #ifdef GAMEPAD_MENU
-#ifdef __SWITCH__
-int8 CMenuManager::m_PrefsControllerType = CONTROLLER_NINTENDO_SWITCH;
-#else
-int8 CMenuManager::m_PrefsControllerType = CONTROLLER_XBOXONE;
-#endif
+int8 CMenuManager::m_PrefsControllerType = CONTROLLER_PLAYSTATION;
 #endif
 
 int32 CMenuManager::OS_Language = LANG_ENGLISH;
@@ -1635,7 +1631,17 @@ CMenuManager::Draw()
 					if (option.m_CFOSelect->displayedValue >= option.m_CFOSelect->numRightTexts || option.m_CFOSelect->displayedValue < 0)
 						option.m_CFOSelect->displayedValue = 0;
 
-					rightText = TheText.Get(option.m_CFOSelect->rightTexts[option.m_CFOSelect->displayedValue]);
+					const char *rightLabel = option.m_CFOSelect->rightTexts[option.m_CFOSelect->displayedValue];
+#ifdef GAMEPAD_MENU
+					if (option.m_CFO->value == &m_PrefsControllerType) {
+						static wchar rowLabel[24], styleLabel[16];
+						AsciiToUnicode(m_PrefsLanguage == LANGUAGE_SPANISH ? "Estilo de botones" : "Button style", rowLabel);
+						AsciiToUnicode(rightLabel, styleLabel);
+						leftText = rowLabel;
+						rightText = styleLabel;
+					} else
+#endif
+						rightText = TheText.Get(rightLabel);
 
 				} else if (option.m_Action == MENUACTION_CFO_DYNAMIC) {
 					if (m_nCurrOption != lastSelectedOpt && lastSelectedOpt == i) {
@@ -3676,71 +3682,55 @@ CMenuManager::LoadAllTextures()
 }
 
 #ifdef GAMEPAD_MENU
-const char* controllerTypesPaths[] = {
-	nil,
-	"MODELS/FRONTEND_DS3.TXD",
-	"MODELS/FRONTEND_DS4.TXD",
-	"MODELS/FRONTEND_X360.TXD",
-	"MODELS/FRONTEND_XONE.TXD",
-	"MODELS/FRONTEND_NSW.TXD",
-};
-
 void
 CMenuManager::LoadController(int8 type)
 {
-	switch (type)
-	{
-	case CONTROLLER_DUALSHOCK2:
-	case CONTROLLER_DUALSHOCK3:
-	case CONTROLLER_DUALSHOCK4:
-		CFont::LoadButtons("MODELS/PS3BTNS.TXD");
-		break;
-	case CONTROLLER_NINTENDO_SWITCH:
-		CFont::LoadButtons("MODELS/NSWBTNS.TXD");
-		break;
-	default:
-		CFont::LoadButtons("MODELS/X360BTNS.TXD");
-		break;
-	}
+	if (type < 0 || type >= CONTROLLER_STYLE_COUNT)
+		type = CONTROLLER_PLAYSTATION;
+#ifdef BUTTON_ICONS
+	static const char *const buttonPaths[] = {
+		"MODELS/PS3BTNS.TXD", "MODELS/X360BTNS.TXD", "MODELS/NSWBTNS.TXD"
+	};
+	CFont::LoadButtons(buttonPaths[type]);
+#endif
+	static const char *const diagramPaths[] = {
+		nil, "MODELS/FRONTEND_XONE.TXD", "MODELS/FRONTEND_NSW.TXD"
+	};
 
-	// Unload current textures
 	for (int i = FE_CONTROLLER; i <= FE_ARROWS4; i++)
 		m_aFrontEndSprites[i].Delete();
 
-	// Unload txd
-	int frontend_controller = CTxdStore::FindTxdSlot("frontend_controller");
-	if (frontend_controller != -1)
-		CTxdStore::RemoveTxd(frontend_controller);
+	const int previousSlot = CTxdStore::FindTxdSlot("frontend_controller");
+	if (previousSlot != -1)
+		CTxdStore::RemoveTxdSlot(previousSlot);
 
-	// Find the new txd to load
-	bool bTxdMissing = true;
-	if (controllerTypesPaths[type])
-		if (int file = CFileMgr::OpenFile(controllerTypesPaths[type])) {
-			CFileMgr::CloseFile(file);
-			bTxdMissing = false;
-		}
-
-	int txdSlot = -1;
-
-	if (bTxdMissing)
-		// Not found, fall back to original textures
+	int txdSlot;
+	if (type == CONTROLLER_PLAYSTATION) {
 		txdSlot = CTxdStore::FindTxdSlot("frontend");
-	else {
-		// Found, load txd
-		txdSlot = frontend_controller;
 		if (txdSlot == -1)
-			txdSlot = CTxdStore::AddTxdSlot("frontend_controller");
-		CTxdStore::LoadTxd(txdSlot, controllerTypesPaths[type]);
+			return;
+	} else {
+		txdSlot = CTxdStore::AddTxdSlot("frontend_controller");
+		if (txdSlot == -1)
+			return;
+		RwStream *stream = RwStreamOpen(rwSTREAMFILENAME, rwSTREAMREAD, diagramPaths[type]);
+		const bool loaded = stream && CTxdStore::LoadTxd(txdSlot, stream);
+		if (stream)
+			RwStreamClose(stream, nil);
+		if (!loaded) {
+			CTxdStore::RemoveTxdSlot(txdSlot);
+			return;
+		}
 		CTxdStore::AddRef(txdSlot);
 	}
 
-	assert(txdSlot != -1);
-	// Load new textures
+	auto *previousDictionary = RwTexDictionaryGetCurrent();
 	CTxdStore::SetCurrentTxd(txdSlot);
 	for (int i = FE_CONTROLLER; i <= FE_ARROWS4; i++) {
 		m_aFrontEndSprites[i].SetTexture(FrontendFilenames[i][0], FrontendFilenames[i][1]);
 		m_aFrontEndSprites[i].SetAddressing(rwTEXTUREADDRESSBORDER);
 	}
+	RwTexDictionarySetCurrent(previousDictionary);
 }
 #endif // GAMEPAD_MENU
 
@@ -5802,7 +5792,7 @@ CMenuManager::UnloadTextures()
 #ifdef GAMEPAD_MENU
 	int frontend_controllerTxdSlot = CTxdStore::FindTxdSlot("frontend_controller");
 	if (frontend_controllerTxdSlot != -1)
-		CTxdStore::RemoveTxd(frontend_controllerTxdSlot);
+		CTxdStore::RemoveTxdSlot(frontend_controllerTxdSlot);
 #endif
 
 	printf("REMOVE menu textures\n");
@@ -5862,18 +5852,17 @@ CMenuManager::PrintController(void)
 #define X(f) ((f)*scale + centerX)
 #define Y(f) ((f)*scale + centerY)
 
-	m_aFrontEndSprites[FE_CONTROLLERSH].Draw(MENU_X_LEFT_ALIGNED(X(-CONTROLLER_SIZE_X / 2)), MENU_Y(Y(-CONTROLLER_SIZE_Y / 2)), MENU_X((CONTROLLER_SIZE_X + 4.8f) * scale), MENU_Y((CONTROLLER_SIZE_Y + 4.8f) * scale), CRGBA(0, 0, 0, 255));
-	m_aFrontEndSprites[FE_CONTROLLER].Draw(MENU_X_LEFT_ALIGNED(X(-CONTROLLER_SIZE_X / 2)), MENU_Y(Y(-CONTROLLER_SIZE_Y / 2)), MENU_X(CONTROLLER_SIZE_X * scale), MENU_Y(CONTROLLER_SIZE_Y * scale), CRGBA(255, 255, 255, 255));
-	if (m_DisplayControllerOnFoot) {
-		if (CTimer::GetTimeInMillisecondsPauseMode() & 0x400)
-			m_aFrontEndSprites[FE_ARROWS1].Draw(MENU_X_LEFT_ALIGNED(X(-CONTROLLER_SIZE_X / 2)), MENU_Y(Y(-CONTROLLER_SIZE_Y / 2)), MENU_X(CONTROLLER_SIZE_X * scale), MENU_Y(CONTROLLER_SIZE_Y * scale), CRGBA(255, 255, 255, 255));
-		else
-			m_aFrontEndSprites[FE_ARROWS3].Draw(MENU_X_LEFT_ALIGNED(X(-CONTROLLER_SIZE_X / 2)), MENU_Y(Y(-CONTROLLER_SIZE_Y / 2)), MENU_X(CONTROLLER_SIZE_X * scale), MENU_Y(CONTROLLER_SIZE_Y * scale), CRGBA(255, 255, 255, 255));
-	} else {
-		if (CTimer::GetTimeInMillisecondsPauseMode() & 0x400)
-			m_aFrontEndSprites[FE_ARROWS2].Draw(MENU_X_LEFT_ALIGNED(X(-CONTROLLER_SIZE_X / 2)), MENU_Y(Y(-CONTROLLER_SIZE_Y / 2)), MENU_X(CONTROLLER_SIZE_X * scale), MENU_Y(CONTROLLER_SIZE_Y * scale), CRGBA(255, 255, 255, 255));
-		else
-			m_aFrontEndSprites[FE_ARROWS4].Draw(MENU_X_LEFT_ALIGNED(X(-CONTROLLER_SIZE_X / 2)), MENU_Y(Y(-CONTROLLER_SIZE_Y / 2)), MENU_X(CONTROLLER_SIZE_X * scale), MENU_Y(CONTROLLER_SIZE_Y * scale), CRGBA(255, 255, 255, 255));
+	const bool hasDiagram = m_aFrontEndSprites[FE_CONTROLLER].m_pTexture != nil;
+	const float diagramX = MENU_X_LEFT_ALIGNED(X(-CONTROLLER_SIZE_X / 2));
+	const float diagramY = MENU_Y(Y(-CONTROLLER_SIZE_Y / 2));
+	if (hasDiagram) {
+		if (m_aFrontEndSprites[FE_CONTROLLERSH].m_pTexture)
+			m_aFrontEndSprites[FE_CONTROLLERSH].Draw(diagramX, diagramY, MENU_X((CONTROLLER_SIZE_X + 4.8f) * scale), MENU_Y((CONTROLLER_SIZE_Y + 4.8f) * scale), CRGBA(0, 0, 0, 255));
+		m_aFrontEndSprites[FE_CONTROLLER].Draw(diagramX, diagramY, MENU_X(CONTROLLER_SIZE_X * scale), MENU_Y(CONTROLLER_SIZE_Y * scale), CRGBA(255, 255, 255, 255));
+		const int firstArrow = m_DisplayControllerOnFoot ? FE_ARROWS1 : FE_ARROWS2;
+		const int arrow = CTimer::GetTimeInMillisecondsPauseMode() & 0x400 ? firstArrow : firstArrow + 2;
+		if (m_aFrontEndSprites[arrow].m_pTexture)
+			m_aFrontEndSprites[arrow].Draw(diagramX, diagramY, MENU_X(CONTROLLER_SIZE_X * scale), MENU_Y(CONTROLLER_SIZE_Y * scale), CRGBA(255, 255, 255, 255));
 	}
 
 	CFont::SetFontStyle(FONT_LOCALE(FONT_BANK));
@@ -5903,22 +5892,9 @@ CMenuManager::PrintController(void)
 	float TEXT_L3_X = 84.0f + CONTROLLER_POS_X - centerX, TEXT_L3_Y = 162.0f + CONTROLLER_POS_Y - centerY;
 	float TEXT_L2R2_X = 74.0f + CONTROLLER_POS_X - centerX, TEXT_L2R2_Y = -6.0f + CONTROLLER_POS_Y - centerY;
 
-	switch (m_PrefsControllerType)
+	switch (hasDiagram ? m_PrefsControllerType : CONTROLLER_PLAYSTATION)
 	{
-	case CONTROLLER_DUALSHOCK4:
-		TEXT_L1_Y += 7.0f;
-		TEXT_L1_Y_VEH = TEXT_L1_Y;
-		TEXT_R1_Y += 7.0f;
-		TEXT_TRIANGLE_Y -= 1.0f;
-		TEXT_CIRCLE_Y -= 1.0f;
-		TEXT_CROSS_Y -= 1.0f;
-		TEXT_RSTICK_Y -= 4.0f;
-		TEXT_R3_Y -= 4.0f;
-		TEXT_DPAD_Y -= 1.0f;
-		TEXT_LSTICK_Y -= 6.0f;
-		TEXT_L3_X -= 2.0f;
-		break;
-	case CONTROLLER_XBOXONE:
+	case CONTROLLER_XBOX:
 		TEXT_L2_X -= 2.0f;
 		TEXT_R2_X += 2.0f;
 		TEXT_L1_Y += 15.0f;
@@ -5935,24 +5911,7 @@ CMenuManager::PrintController(void)
 		TEXT_L2R2_Y += 5.0f;
 		TEXT_SELECT_X += 4.0f;
 		break;
-	case CONTROLLER_XBOX360:
-		TEXT_L2_X += 8.0f;
-		TEXT_R2_X -= 8.0f;
-		TEXT_L1_Y += 15.0f;
-		TEXT_L1_Y_VEH = TEXT_L1_Y;
-		TEXT_R1_Y += 15.0f;
-		TEXT_TRIANGLE_Y += 4.0f;
-		TEXT_CIRCLE_Y += 4.0f;
-		TEXT_CROSS_Y += 4.0f;
-		TEXT_RSTICK_Y += 4.0f;
-		TEXT_R3_Y += 4.0f;
-		TEXT_DPAD_Y += 30.0f;
-		TEXT_LSTICK_Y -= 21.0f;
-		TEXT_L3_X -= 36.0f;
-		TEXT_L2R2_Y += 5.0f;
-		TEXT_SELECT_X += 3.0f;
-		break;
-	case CONTROLLER_NINTENDO_SWITCH:
+	case CONTROLLER_NINTENDO:
 		TEXT_L1_Y += 5.0f;
 		TEXT_L1_Y_VEH = TEXT_L1_Y;
 		TEXT_R1_Y += 5.0f;
@@ -5966,181 +5925,202 @@ CMenuManager::PrintController(void)
 		break;
 	};
 
+	enum PadLabel { PAD_NORTH, PAD_EAST, PAD_SOUTH, PAD_WEST, PAD_L1, PAD_L2, PAD_L3,
+	                PAD_R1, PAD_R2, PAD_R3, PAD_SELECT, PAD_START, PAD_LS, PAD_RS, PAD_DPAD, PAD_LOOK };
+	static const char *const padLabels[CONTROLLER_STYLE_COUNT][16] = {
+		{ "TRIANGLE", "CIRCLE", "CROSS", "SQUARE", "L1", "L2", "L3", "R1", "R2", "R3", "SELECT", "START", "LS", "RS", "D-PAD", "L2+R2" },
+		{ "Y", "B", "A", "X", "LB", "LT", "LS", "RB", "RT", "RS", "VIEW", "MENU", "LS", "RS", "D-PAD", "LT+RT" },
+		{ "X", "A", "B", "Y", "L", "ZL", "LS", "R", "ZR", "RS", "-", "+", "LS", "RS", "D-PAD", "ZL+ZR" },
+	};
+	const auto printButtonLabel = [&](float x, float y, PadLabel button, const char *action) {
+		wchar *label = TheText.Get(action);
+		wchar line[96];
+		if (!hasDiagram) {
+			AsciiToUnicode(padLabels[m_PrefsControllerType][button], line);
+			int length = UnicodeStrlen(line);
+			line[length++] = ' ';
+			CMessages::WideStringCopy(line + length, label, ARRAY_SIZE(line) - length - 1);
+			line[ARRAY_SIZE(line) - 1] = '\0';
+			label = line;
+		}
+		CFont::PrintString(MENU_X_LEFT_ALIGNED(X(x)), MENU_Y(Y(y)), label);
+	};
+
 	if (m_DisplayControllerOnFoot) {
 		switch (CPad::GetPad(0)->Mode) {
 			case 0:
 				CFont::SetRightJustifyOn(); // X
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_L2_X)), MENU_Y(Y(TEXT_L2_Y)), TheText.Get("FEC_CWL"));
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_L1_X)), MENU_Y(Y(TEXT_L1_Y)), TheText.Get("FEC_LOF"));
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_DPAD_X)), MENU_Y(Y(TEXT_DPAD_Y)), TheText.Get("FEC_MOV"));
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_LSTICK_X)), MENU_Y(Y(TEXT_LSTICK_Y)), TheText.Get("FEC_MOV"));
+				printButtonLabel(TEXT_L2_X, TEXT_L2_Y, PAD_L2, "FEC_CWL");
+				printButtonLabel(TEXT_L1_X, TEXT_L1_Y, PAD_L1, "FEC_LOF");
+				printButtonLabel(TEXT_DPAD_X, TEXT_DPAD_Y, PAD_DPAD, "FEC_MOV");
+				printButtonLabel(TEXT_LSTICK_X, TEXT_LSTICK_Y, PAD_LS, "FEC_MOV");
 				CFont::SetJustifyOn(); // X
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_SELECT_X)), MENU_Y(Y(TEXT_SELECT_Y)), TheText.Get("FEC_CAM"));
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_START_X)), MENU_Y(Y(TEXT_START_Y)), TheText.Get("FEC_PAU"));
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_R2_X)), MENU_Y(Y(TEXT_R2_Y)), TheText.Get("FEC_CWR"));
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_R1_X)), MENU_Y(Y(TEXT_R1_Y)), TheText.Get("FEC_TAR"));
+				printButtonLabel(TEXT_SELECT_X, TEXT_SELECT_Y, PAD_SELECT, "FEC_CAM");
+				printButtonLabel(TEXT_START_X, TEXT_START_Y, PAD_START, "FEC_PAU");
+				printButtonLabel(TEXT_R2_X, TEXT_R2_Y, PAD_R2, "FEC_CWR");
+				printButtonLabel(TEXT_R1_X, TEXT_R1_Y, PAD_R1, "FEC_TAR");
 				CFont::SetRightJustifyOn(); // X
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_SQUARE_X)), MENU_Y(Y(TEXT_SQUARE_Y)), TheText.Get("FEC_JUM"));
+				printButtonLabel(TEXT_SQUARE_X, TEXT_SQUARE_Y, PAD_WEST, "FEC_JUM");
 				CFont::SetJustifyOn(); // X
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_TRIANGLE_X)), MENU_Y(Y(TEXT_TRIANGLE_Y)), TheText.Get("FEC_ENV"));
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_CIRCLE_X)), MENU_Y(Y(TEXT_CIRCLE_Y)), TheText.Get("FEC_ATT"));
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_CROSS_X)), MENU_Y(Y(TEXT_CROSS_Y)), TheText.Get("FEC_RUN"));
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_RSTICK_X)), MENU_Y(Y(TEXT_RSTICK_Y)), TheText.Get("FEC_FPC"));
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_R3_X)), MENU_Y(Y(TEXT_R3_Y)), TheText.Get("FEC_LB3"));
+				printButtonLabel(TEXT_TRIANGLE_X, TEXT_TRIANGLE_Y, PAD_NORTH, "FEC_ENV");
+				printButtonLabel(TEXT_CIRCLE_X, TEXT_CIRCLE_Y, PAD_EAST, "FEC_ATT");
+				printButtonLabel(TEXT_CROSS_X, TEXT_CROSS_Y, PAD_SOUTH, "FEC_RUN");
+				printButtonLabel(TEXT_RSTICK_X, TEXT_RSTICK_Y, PAD_RS, "FEC_FPC");
+				printButtonLabel(TEXT_R3_X, TEXT_R3_Y, PAD_R3, "FEC_LB3");
 				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_R3_X)), MENU_Y(Y(TEXT_R3_Y + 13.0f)), TheText.Get("FEC_R3"));
 				break;
 			case 1:
 				CFont::SetRightJustifyOn(); // X
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_L2_X)), MENU_Y(Y(TEXT_L2_Y)), TheText.Get("FEC_CWL"));
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_L1_X)), MENU_Y(Y(TEXT_L1_Y)), TheText.Get("FEC_LOF"));
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_DPAD_X)), MENU_Y(Y(TEXT_DPAD_Y)), TheText.Get("FEC_CAM"));
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_LSTICK_X)), MENU_Y(Y(TEXT_LSTICK_Y)), TheText.Get("FEC_MOV"));
+				printButtonLabel(TEXT_L2_X, TEXT_L2_Y, PAD_L2, "FEC_CWL");
+				printButtonLabel(TEXT_L1_X, TEXT_L1_Y, PAD_L1, "FEC_LOF");
+				printButtonLabel(TEXT_DPAD_X, TEXT_DPAD_Y, PAD_DPAD, "FEC_CAM");
+				printButtonLabel(TEXT_LSTICK_X, TEXT_LSTICK_Y, PAD_LS, "FEC_MOV");
 				CFont::SetJustifyOn(); // X
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_SELECT_X)), MENU_Y(Y(TEXT_SELECT_Y)), TheText.Get("FEC_NA"));
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_START_X)), MENU_Y(Y(TEXT_START_Y)), TheText.Get("FEC_PAU"));
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_R2_X)), MENU_Y(Y(TEXT_R2_Y)), TheText.Get("FEC_CWR"));
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_R1_X)), MENU_Y(Y(TEXT_R1_Y)), TheText.Get("FEC_TAR"));
+				printButtonLabel(TEXT_SELECT_X, TEXT_SELECT_Y, PAD_SELECT, "FEC_NA");
+				printButtonLabel(TEXT_START_X, TEXT_START_Y, PAD_START, "FEC_PAU");
+				printButtonLabel(TEXT_R2_X, TEXT_R2_Y, PAD_R2, "FEC_CWR");
+				printButtonLabel(TEXT_R1_X, TEXT_R1_Y, PAD_R1, "FEC_TAR");
 				CFont::SetRightJustifyOn(); // X
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_SQUARE_X)), MENU_Y(Y(TEXT_SQUARE_Y)), TheText.Get("FEC_JUM"));
+				printButtonLabel(TEXT_SQUARE_X, TEXT_SQUARE_Y, PAD_WEST, "FEC_JUM");
 				CFont::SetJustifyOn(); // X
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_TRIANGLE_X)), MENU_Y(Y(TEXT_TRIANGLE_Y)), TheText.Get("FEC_ENV"));
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_CIRCLE_X)), MENU_Y(Y(TEXT_CIRCLE_Y)), TheText.Get("FEC_ATT"));
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_CROSS_X)), MENU_Y(Y(TEXT_CROSS_Y)), TheText.Get("FEC_RUN"));
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_RSTICK_X)), MENU_Y(Y(TEXT_RSTICK_Y)), TheText.Get("FEC_FPC"));
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_R3_X)), MENU_Y(Y(TEXT_R3_Y)), TheText.Get("FEC_LB3"));
+				printButtonLabel(TEXT_TRIANGLE_X, TEXT_TRIANGLE_Y, PAD_NORTH, "FEC_ENV");
+				printButtonLabel(TEXT_CIRCLE_X, TEXT_CIRCLE_Y, PAD_EAST, "FEC_ATT");
+				printButtonLabel(TEXT_CROSS_X, TEXT_CROSS_Y, PAD_SOUTH, "FEC_RUN");
+				printButtonLabel(TEXT_RSTICK_X, TEXT_RSTICK_Y, PAD_RS, "FEC_FPC");
+				printButtonLabel(TEXT_R3_X, TEXT_R3_Y, PAD_R3, "FEC_LB3");
 				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_R3_X)), MENU_Y(Y(TEXT_R3_Y + 13.0f)), TheText.Get("FEC_R3"));
 				break;
 			case 2:
 				CFont::SetRightJustifyOn(); // X
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_L2_X)), MENU_Y(Y(TEXT_L2_Y)), TheText.Get("FEC_CWL"));
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_L1_X)), MENU_Y(Y(TEXT_L1_Y)), TheText.Get("FEC_ENV"));
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_DPAD_X)), MENU_Y(Y(TEXT_DPAD_Y)), TheText.Get("FEC_MOV"));
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_LSTICK_X)), MENU_Y(Y(TEXT_LSTICK_Y)), TheText.Get("FEC_MOV"));
+				printButtonLabel(TEXT_L2_X, TEXT_L2_Y, PAD_L2, "FEC_CWL");
+				printButtonLabel(TEXT_L1_X, TEXT_L1_Y, PAD_L1, "FEC_ENV");
+				printButtonLabel(TEXT_DPAD_X, TEXT_DPAD_Y, PAD_DPAD, "FEC_MOV");
+				printButtonLabel(TEXT_LSTICK_X, TEXT_LSTICK_Y, PAD_LS, "FEC_MOV");
 				CFont::SetJustifyOn(); // X
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_SELECT_X)), MENU_Y(Y(TEXT_SELECT_Y)), TheText.Get("FEC_CAM"));
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_START_X)), MENU_Y(Y(TEXT_START_Y)), TheText.Get("FEC_PAU"));
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_R2_X)), MENU_Y(Y(TEXT_R2_Y)), TheText.Get("FEC_CWR"));
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_R1_X)), MENU_Y(Y(TEXT_R1_Y)), TheText.Get("FEC_TAR"));
+				printButtonLabel(TEXT_SELECT_X, TEXT_SELECT_Y, PAD_SELECT, "FEC_CAM");
+				printButtonLabel(TEXT_START_X, TEXT_START_Y, PAD_START, "FEC_PAU");
+				printButtonLabel(TEXT_R2_X, TEXT_R2_Y, PAD_R2, "FEC_CWR");
+				printButtonLabel(TEXT_R1_X, TEXT_R1_Y, PAD_R1, "FEC_TAR");
 				CFont::SetRightJustifyOn(); // X
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_SQUARE_X)), MENU_Y(Y(TEXT_SQUARE_Y)), TheText.Get("FEC_JUM"));
+				printButtonLabel(TEXT_SQUARE_X, TEXT_SQUARE_Y, PAD_WEST, "FEC_JUM");
 				CFont::SetJustifyOn(); // X
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_TRIANGLE_X)), MENU_Y(Y(TEXT_TRIANGLE_Y)), TheText.Get("FEC_LOF"));
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_CIRCLE_X)), MENU_Y(Y(TEXT_CIRCLE_Y)), TheText.Get("FEC_RUN"));
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_CROSS_X)), MENU_Y(Y(TEXT_CROSS_Y)), TheText.Get("FEC_ATT"));
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_RSTICK_X)), MENU_Y(Y(TEXT_RSTICK_Y)), TheText.Get("FEC_FPC"));
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_R3_X)), MENU_Y(Y(TEXT_R3_Y)), TheText.Get("FEC_LB3"));
+				printButtonLabel(TEXT_TRIANGLE_X, TEXT_TRIANGLE_Y, PAD_NORTH, "FEC_LOF");
+				printButtonLabel(TEXT_CIRCLE_X, TEXT_CIRCLE_Y, PAD_EAST, "FEC_RUN");
+				printButtonLabel(TEXT_CROSS_X, TEXT_CROSS_Y, PAD_SOUTH, "FEC_ATT");
+				printButtonLabel(TEXT_RSTICK_X, TEXT_RSTICK_Y, PAD_RS, "FEC_FPC");
+				printButtonLabel(TEXT_R3_X, TEXT_R3_Y, PAD_R3, "FEC_LB3");
 				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_R3_X)), MENU_Y(Y(TEXT_R3_Y + 13.0f)), TheText.Get("FEC_R3"));
 				break;
 			case 3:
 				CFont::SetRightJustifyOn(); // X
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_L2_X)), MENU_Y(Y(TEXT_L2_Y)), TheText.Get("FEC_CWL"));
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_L1_X)), MENU_Y(Y(TEXT_L1_Y)), TheText.Get("FEC_TAR"));
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_DPAD_X)), MENU_Y(Y(TEXT_DPAD_Y)), TheText.Get("FEC_NA"));
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_LSTICK_X)), MENU_Y(Y(TEXT_LSTICK_Y)), TheText.Get("FEC_MOV"));
+				printButtonLabel(TEXT_L2_X, TEXT_L2_Y, PAD_L2, "FEC_CWL");
+				printButtonLabel(TEXT_L1_X, TEXT_L1_Y, PAD_L1, "FEC_TAR");
+				printButtonLabel(TEXT_DPAD_X, TEXT_DPAD_Y, PAD_DPAD, "FEC_NA");
+				printButtonLabel(TEXT_LSTICK_X, TEXT_LSTICK_Y, PAD_LS, "FEC_MOV");
 				CFont::SetJustifyOn(); // X
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_SELECT_X)), MENU_Y(Y(TEXT_SELECT_Y)), TheText.Get("FEC_CAM"));
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_START_X)), MENU_Y(Y(TEXT_START_Y)), TheText.Get("FEC_PAU"));
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_R2_X)), MENU_Y(Y(TEXT_R2_Y)), TheText.Get("FEC_CWR"));
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_R1_X)), MENU_Y(Y(TEXT_R1_Y)), TheText.Get("FEC_ATT"));
+				printButtonLabel(TEXT_SELECT_X, TEXT_SELECT_Y, PAD_SELECT, "FEC_CAM");
+				printButtonLabel(TEXT_START_X, TEXT_START_Y, PAD_START, "FEC_PAU");
+				printButtonLabel(TEXT_R2_X, TEXT_R2_Y, PAD_R2, "FEC_CWR");
+				printButtonLabel(TEXT_R1_X, TEXT_R1_Y, PAD_R1, "FEC_ATT");
 				CFont::SetRightJustifyOn(); // X
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_SQUARE_X)), MENU_Y(Y(TEXT_SQUARE_Y)), TheText.Get("FEC_JUM"));
+				printButtonLabel(TEXT_SQUARE_X, TEXT_SQUARE_Y, PAD_WEST, "FEC_JUM");
 				CFont::SetJustifyOn(); // X
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_TRIANGLE_X)), MENU_Y(Y(TEXT_TRIANGLE_Y)), TheText.Get("FEC_ENV"));
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_CIRCLE_X)), MENU_Y(Y(TEXT_CIRCLE_Y)), TheText.Get("FEC_LOF"));
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_CROSS_X)), MENU_Y(Y(TEXT_CROSS_Y)), TheText.Get("FEC_RUN"));
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_RSTICK_X)), MENU_Y(Y(TEXT_RSTICK_Y)), TheText.Get("FEC_FPC"));
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_R3_X)), MENU_Y(Y(TEXT_R3_Y)), TheText.Get("FEC_LB3"));
+				printButtonLabel(TEXT_TRIANGLE_X, TEXT_TRIANGLE_Y, PAD_NORTH, "FEC_ENV");
+				printButtonLabel(TEXT_CIRCLE_X, TEXT_CIRCLE_Y, PAD_EAST, "FEC_LOF");
+				printButtonLabel(TEXT_CROSS_X, TEXT_CROSS_Y, PAD_SOUTH, "FEC_RUN");
+				printButtonLabel(TEXT_RSTICK_X, TEXT_RSTICK_Y, PAD_RS, "FEC_FPC");
+				printButtonLabel(TEXT_R3_X, TEXT_R3_Y, PAD_R3, "FEC_LB3");
 				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_R3_X)), MENU_Y(Y(TEXT_R3_Y + 13.0f)), TheText.Get("FEC_R3"));
 				break;
 			default:
 				return;
 		}
 	} else {
-		CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_L2R2_X)), MENU_Y(Y(TEXT_L2R2_Y)), TheText.Get("FEC_LB"));
+		printButtonLabel(TEXT_L2R2_X, TEXT_L2R2_Y, PAD_LOOK, "FEC_LB");
 		switch (CPad::GetPad(0)->Mode) {
 			case 0:
 				CFont::SetRightJustifyOn(); // X
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_L2_X)), MENU_Y(Y(TEXT_L2_Y)), TheText.Get("FEC_LL"));
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_L1_X)), MENU_Y(Y(TEXT_L1_Y_VEH)), TheText.Get("FEC_RSC"));
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_DPAD_X)), MENU_Y(Y(TEXT_DPAD_Y)), TheText.Get("FEC_VES"));
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_LSTICK_X)), MENU_Y(Y(TEXT_LSTICK_Y)), TheText.Get("FEC_VES"));
+				printButtonLabel(TEXT_L2_X, TEXT_L2_Y, PAD_L2, "FEC_LL");
+				printButtonLabel(TEXT_L1_X, TEXT_L1_Y_VEH, PAD_L1, "FEC_RSC");
+				printButtonLabel(TEXT_DPAD_X, TEXT_DPAD_Y, PAD_DPAD, "FEC_VES");
+				printButtonLabel(TEXT_LSTICK_X, TEXT_LSTICK_Y, PAD_LS, "FEC_VES");
 				CFont::SetJustifyOn(); // X
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_L3_X)), MENU_Y(Y(TEXT_L3_Y)), TheText.Get("FEC_HO3"));
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_SELECT_X)), MENU_Y(Y(TEXT_SELECT_Y)), TheText.Get("FEC_CAM"));
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_START_X)), MENU_Y(Y(TEXT_START_Y)), TheText.Get("FEC_PAU"));
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_R2_X)), MENU_Y(Y(TEXT_R2_Y)), TheText.Get("FEC_LR"));
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_R1_X)), MENU_Y(Y(TEXT_R1_Y)), TheText.Get("FEC_HAB"));
+				printButtonLabel(TEXT_L3_X, TEXT_L3_Y, PAD_L3, "FEC_HO3");
+				printButtonLabel(TEXT_SELECT_X, TEXT_SELECT_Y, PAD_SELECT, "FEC_CAM");
+				printButtonLabel(TEXT_START_X, TEXT_START_Y, PAD_START, "FEC_PAU");
+				printButtonLabel(TEXT_R2_X, TEXT_R2_Y, PAD_R2, "FEC_LR");
+				printButtonLabel(TEXT_R1_X, TEXT_R1_Y, PAD_R1, "FEC_HAB");
 				CFont::SetRightJustifyOn(); // X
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_SQUARE_X)), MENU_Y(Y(TEXT_SQUARE_Y)), TheText.Get("FEC_BRA"));
+				printButtonLabel(TEXT_SQUARE_X, TEXT_SQUARE_Y, PAD_WEST, "FEC_BRA");
 				CFont::SetJustifyOn(); // X
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_TRIANGLE_X)), MENU_Y(Y(TEXT_TRIANGLE_Y)), TheText.Get("FEC_EXV"));
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_CIRCLE_X)), MENU_Y(Y(TEXT_CIRCLE_Y)), TheText.Get("FEC_CAW"));
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_CROSS_X)), MENU_Y(Y(TEXT_CROSS_Y)), TheText.Get("FEC_ACC"));
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_RSTICK_X)), MENU_Y(Y(TEXT_RSTICK_Y)), TheText.Get("FEC_TUC"));
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_R3_X)), MENU_Y(Y(TEXT_R3_Y)), TheText.Get("FEC_SM3"));
+				printButtonLabel(TEXT_TRIANGLE_X, TEXT_TRIANGLE_Y, PAD_NORTH, "FEC_EXV");
+				printButtonLabel(TEXT_CIRCLE_X, TEXT_CIRCLE_Y, PAD_EAST, "FEC_CAW");
+				printButtonLabel(TEXT_CROSS_X, TEXT_CROSS_Y, PAD_SOUTH, "FEC_ACC");
+				printButtonLabel(TEXT_RSTICK_X, TEXT_RSTICK_Y, PAD_RS, "FEC_TUC");
+				printButtonLabel(TEXT_R3_X, TEXT_R3_Y, PAD_R3, "FEC_SM3");
 				break;
 			case 1:
 				CFont::SetRightJustifyOn(); // X
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_L2_X)), MENU_Y(Y(TEXT_L2_Y)), TheText.Get("FEC_LL"));
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_L1_X)), MENU_Y(Y(TEXT_L1_Y_VEH)), TheText.Get("FEC_HOR"));
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_DPAD_X)), MENU_Y(Y(TEXT_DPAD_Y)), TheText.Get("FEC_CAM"));
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_LSTICK_X)), MENU_Y(Y(TEXT_LSTICK_Y)), TheText.Get("FEC_VES"));
+				printButtonLabel(TEXT_L2_X, TEXT_L2_Y, PAD_L2, "FEC_LL");
+				printButtonLabel(TEXT_L1_X, TEXT_L1_Y_VEH, PAD_L1, "FEC_HOR");
+				printButtonLabel(TEXT_DPAD_X, TEXT_DPAD_Y, PAD_DPAD, "FEC_CAM");
+				printButtonLabel(TEXT_LSTICK_X, TEXT_LSTICK_Y, PAD_LS, "FEC_VES");
 				CFont::SetJustifyOn(); // X
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_L3_X)), MENU_Y(Y(TEXT_L3_Y)), TheText.Get("FEC_NA"));
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_SELECT_X)), MENU_Y(Y(TEXT_SELECT_Y)), TheText.Get("FEC_RSC"));
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_START_X)), MENU_Y(Y(TEXT_START_Y)), TheText.Get("FEC_PAU"));
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_R2_X)), MENU_Y(Y(TEXT_R2_Y)), TheText.Get("FEC_LR"));
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_R1_X)), MENU_Y(Y(TEXT_R1_Y)), TheText.Get("FEC_HAB"));
+				printButtonLabel(TEXT_L3_X, TEXT_L3_Y, PAD_L3, "FEC_NA");
+				printButtonLabel(TEXT_SELECT_X, TEXT_SELECT_Y, PAD_SELECT, "FEC_RSC");
+				printButtonLabel(TEXT_START_X, TEXT_START_Y, PAD_START, "FEC_PAU");
+				printButtonLabel(TEXT_R2_X, TEXT_R2_Y, PAD_R2, "FEC_LR");
+				printButtonLabel(TEXT_R1_X, TEXT_R1_Y, PAD_R1, "FEC_HAB");
 				CFont::SetRightJustifyOn(); // X
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_SQUARE_X)), MENU_Y(Y(TEXT_SQUARE_Y)), TheText.Get("FEC_BRA"));
+				printButtonLabel(TEXT_SQUARE_X, TEXT_SQUARE_Y, PAD_WEST, "FEC_BRA");
 				CFont::SetJustifyOn(); // X
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_TRIANGLE_X)), MENU_Y(Y(TEXT_TRIANGLE_Y)), TheText.Get("FEC_EXV"));
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_CIRCLE_X)), MENU_Y(Y(TEXT_CIRCLE_Y)), TheText.Get("FEC_CAW"));
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_CROSS_X)), MENU_Y(Y(TEXT_CROSS_Y)), TheText.Get("FEC_ACC"));
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_RSTICK_X)), MENU_Y(Y(TEXT_RSTICK_Y)), TheText.Get("FEC_TUC"));
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_R3_X)), MENU_Y(Y(TEXT_R3_Y)), TheText.Get("FEC_SM3"));
+				printButtonLabel(TEXT_TRIANGLE_X, TEXT_TRIANGLE_Y, PAD_NORTH, "FEC_EXV");
+				printButtonLabel(TEXT_CIRCLE_X, TEXT_CIRCLE_Y, PAD_EAST, "FEC_CAW");
+				printButtonLabel(TEXT_CROSS_X, TEXT_CROSS_Y, PAD_SOUTH, "FEC_ACC");
+				printButtonLabel(TEXT_RSTICK_X, TEXT_RSTICK_Y, PAD_RS, "FEC_TUC");
+				printButtonLabel(TEXT_R3_X, TEXT_R3_Y, PAD_R3, "FEC_SM3");
 				break;
 			case 2:
 				CFont::SetRightJustifyOn(); // X
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_L2_X)), MENU_Y(Y(TEXT_L2_Y)), TheText.Get("FEC_LL"));
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_L1_X)), MENU_Y(Y(TEXT_L1_Y_VEH)), TheText.Get("FEC_EXV"));
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_DPAD_X)), MENU_Y(Y(TEXT_DPAD_Y)), TheText.Get("FEC_VES"));
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_LSTICK_X)), MENU_Y(Y(TEXT_LSTICK_Y)), TheText.Get("FEC_VES"));
+				printButtonLabel(TEXT_L2_X, TEXT_L2_Y, PAD_L2, "FEC_LL");
+				printButtonLabel(TEXT_L1_X, TEXT_L1_Y_VEH, PAD_L1, "FEC_EXV");
+				printButtonLabel(TEXT_DPAD_X, TEXT_DPAD_Y, PAD_DPAD, "FEC_VES");
+				printButtonLabel(TEXT_LSTICK_X, TEXT_LSTICK_Y, PAD_LS, "FEC_VES");
 				CFont::SetJustifyOn(); // X
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_L3_X)), MENU_Y(Y(TEXT_L3_Y)), TheText.Get("FEC_RS3"));
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_SELECT_X)), MENU_Y(Y(TEXT_SELECT_Y)), TheText.Get("FEC_CAM"));
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_START_X)), MENU_Y(Y(TEXT_START_Y)), TheText.Get("FEC_PAU"));
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_R2_X)), MENU_Y(Y(TEXT_R2_Y)), TheText.Get("FEC_LR"));
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_R1_X)), MENU_Y(Y(TEXT_R1_Y)), TheText.Get("FEC_HOR"));
+				printButtonLabel(TEXT_L3_X, TEXT_L3_Y, PAD_L3, "FEC_RS3");
+				printButtonLabel(TEXT_SELECT_X, TEXT_SELECT_Y, PAD_SELECT, "FEC_CAM");
+				printButtonLabel(TEXT_START_X, TEXT_START_Y, PAD_START, "FEC_PAU");
+				printButtonLabel(TEXT_R2_X, TEXT_R2_Y, PAD_R2, "FEC_LR");
+				printButtonLabel(TEXT_R1_X, TEXT_R1_Y, PAD_R1, "FEC_HOR");
 				CFont::SetRightJustifyOn(); // X
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_SQUARE_X)), MENU_Y(Y(TEXT_SQUARE_Y)), TheText.Get("FEC_BRA"));
+				printButtonLabel(TEXT_SQUARE_X, TEXT_SQUARE_Y, PAD_WEST, "FEC_BRA");
 				CFont::SetJustifyOn(); // X
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_TRIANGLE_X)), MENU_Y(Y(TEXT_TRIANGLE_Y)), TheText.Get("FEC_HAB"));
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_CIRCLE_X)), MENU_Y(Y(TEXT_CIRCLE_Y)), TheText.Get("FEC_CAW"));
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_CROSS_X)), MENU_Y(Y(TEXT_CROSS_Y)), TheText.Get("FEC_ACC"));
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_RSTICK_X)), MENU_Y(Y(TEXT_RSTICK_Y)), TheText.Get("FEC_TUC"));
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_R3_X)), MENU_Y(Y(TEXT_R3_Y)), TheText.Get("FEC_SM3"));
+				printButtonLabel(TEXT_TRIANGLE_X, TEXT_TRIANGLE_Y, PAD_NORTH, "FEC_HAB");
+				printButtonLabel(TEXT_CIRCLE_X, TEXT_CIRCLE_Y, PAD_EAST, "FEC_CAW");
+				printButtonLabel(TEXT_CROSS_X, TEXT_CROSS_Y, PAD_SOUTH, "FEC_ACC");
+				printButtonLabel(TEXT_RSTICK_X, TEXT_RSTICK_Y, PAD_RS, "FEC_TUC");
+				printButtonLabel(TEXT_R3_X, TEXT_R3_Y, PAD_R3, "FEC_SM3");
 				break;
 			case 3:
 				CFont::SetRightJustifyOn(); // X
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_L2_X)), MENU_Y(Y(TEXT_L2_Y)), TheText.Get("FEC_LL"));
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_L1_X)), MENU_Y(Y(TEXT_L1_Y_VEH)), TheText.Get("FEC_HAB"));
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_DPAD_X)), MENU_Y(Y(TEXT_DPAD_Y)), TheText.Get("FEC_TUC"));
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_LSTICK_X)), MENU_Y(Y(TEXT_LSTICK_Y)), TheText.Get("FEC_VES"));
+				printButtonLabel(TEXT_L2_X, TEXT_L2_Y, PAD_L2, "FEC_LL");
+				printButtonLabel(TEXT_L1_X, TEXT_L1_Y_VEH, PAD_L1, "FEC_HAB");
+				printButtonLabel(TEXT_DPAD_X, TEXT_DPAD_Y, PAD_DPAD, "FEC_TUC");
+				printButtonLabel(TEXT_LSTICK_X, TEXT_LSTICK_Y, PAD_LS, "FEC_VES");
 				CFont::SetJustifyOn(); // X
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_L3_X)), MENU_Y(Y(TEXT_L3_Y)), TheText.Get("FEC_HO3"));
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_SELECT_X)), MENU_Y(Y(TEXT_SELECT_Y)), TheText.Get("FEC_CAM"));
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_START_X)), MENU_Y(Y(TEXT_START_Y)), TheText.Get("FEC_PAU"));
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_R2_X)), MENU_Y(Y(TEXT_R2_Y)), TheText.Get("FEC_LR"));
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_R1_X)), MENU_Y(Y(TEXT_R1_Y)), TheText.Get("FEC_CAW"));
+				printButtonLabel(TEXT_L3_X, TEXT_L3_Y, PAD_L3, "FEC_HO3");
+				printButtonLabel(TEXT_SELECT_X, TEXT_SELECT_Y, PAD_SELECT, "FEC_CAM");
+				printButtonLabel(TEXT_START_X, TEXT_START_Y, PAD_START, "FEC_PAU");
+				printButtonLabel(TEXT_R2_X, TEXT_R2_Y, PAD_R2, "FEC_LR");
+				printButtonLabel(TEXT_R1_X, TEXT_R1_Y, PAD_R1, "FEC_CAW");
 				CFont::SetRightJustifyOn(); // X
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_SQUARE_X)), MENU_Y(Y(TEXT_SQUARE_Y)), TheText.Get("FEC_SMT"));
+				printButtonLabel(TEXT_SQUARE_X, TEXT_SQUARE_Y, PAD_WEST, "FEC_SMT");
 				CFont::SetJustifyOn(); // X
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_TRIANGLE_X)), MENU_Y(Y(TEXT_TRIANGLE_Y)), TheText.Get("FEC_EXV"));
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_CIRCLE_X)), MENU_Y(Y(TEXT_CIRCLE_Y)), TheText.Get("FEC_RSC"));
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_CROSS_X)), MENU_Y(Y(TEXT_CROSS_Y)), TheText.Get("FEC_NA"));
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_RSTICK_X)), MENU_Y(Y(TEXT_RSTICK_Y)), TheText.Get("FEC_ACC"));
-				CFont::PrintString(MENU_X_LEFT_ALIGNED(X(TEXT_R3_X)), MENU_Y(Y(TEXT_R3_Y)), TheText.Get("FEC_BRA"));
+				printButtonLabel(TEXT_TRIANGLE_X, TEXT_TRIANGLE_Y, PAD_NORTH, "FEC_EXV");
+				printButtonLabel(TEXT_CIRCLE_X, TEXT_CIRCLE_Y, PAD_EAST, "FEC_RSC");
+				printButtonLabel(TEXT_CROSS_X, TEXT_CROSS_Y, PAD_SOUTH, "FEC_NA");
+				printButtonLabel(TEXT_RSTICK_X, TEXT_RSTICK_Y, PAD_RS, "FEC_ACC");
+				printButtonLabel(TEXT_R3_X, TEXT_R3_Y, PAD_R3, "FEC_BRA");
 				break;
 			default:
 				return;

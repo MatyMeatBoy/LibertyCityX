@@ -358,44 +358,52 @@ CFont::Initialise(void)
 void
 CFont::LoadButtons(const char* txdPath)
 {
-	if (int file = CFileMgr::OpenFile(txdPath)) {
-		CFileMgr::CloseFile(file);
-		if (ButtonsSlot == -1)
-			ButtonsSlot = CTxdStore::AddTxdSlot("buttons");
-		else {
-			for (int i = 0; i < MAX_BUTTON_ICONS; i++)
-				ButtonSprite[i].Delete();
-			CTxdStore::RemoveTxd(ButtonsSlot);
-		}
-		CTxdStore::LoadTxd(ButtonsSlot, txdPath);
-		CTxdStore::AddRef(ButtonsSlot);
-		CTxdStore::PushCurrentTxd();
-		CTxdStore::SetCurrentTxd(ButtonsSlot);
-#if 0  // unused
-		ButtonSprite[BUTTON_UP].SetTexture("up");
-		ButtonSprite[BUTTON_DOWN].SetTexture("down");
-		ButtonSprite[BUTTON_LEFT].SetTexture("left");
-		ButtonSprite[BUTTON_RIGHT].SetTexture("right");
-#endif
-		ButtonSprite[BUTTON_CROSS].SetTexture("cross");
-		ButtonSprite[BUTTON_CIRCLE].SetTexture("circle");
-		ButtonSprite[BUTTON_SQUARE].SetTexture("square");
-		ButtonSprite[BUTTON_TRIANGLE].SetTexture("triangle");
-		ButtonSprite[BUTTON_L1].SetTexture("l1");
-		ButtonSprite[BUTTON_L2].SetTexture("l2");
-		ButtonSprite[BUTTON_L3].SetTexture("l3");
-		ButtonSprite[BUTTON_R1].SetTexture("r1");
-		ButtonSprite[BUTTON_R2].SetTexture("r2");
-		ButtonSprite[BUTTON_R3].SetTexture("r3");
-		CTxdStore::PopCurrentTxd();
+	if (ButtonsSlot != -1) {
+		for (int i = 0; i < MAX_BUTTON_ICONS; i++)
+			ButtonSprite[i].Delete();
+		CTxdStore::RemoveTxdSlot(ButtonsSlot);
+		ButtonsSlot = -1;
 	}
-	else {
-		if (ButtonsSlot != -1) {
-			for (int i = 0; i < MAX_BUTTON_ICONS; i++)
-				ButtonSprite[i].Delete();
+	RwStream *stream = RwStreamOpen(rwSTREAMFILENAME, rwSTREAMREAD, txdPath);
+	if (!stream)
+		return;
+	ButtonsSlot = CTxdStore::AddTxdSlot("buttons");
+	const bool loaded = ButtonsSlot != -1 && CTxdStore::LoadTxd(ButtonsSlot, stream);
+	RwStreamClose(stream, nil);
+	if (!loaded) {
+		if (ButtonsSlot != -1)
 			CTxdStore::RemoveTxdSlot(ButtonsSlot);
-			ButtonsSlot = -1;
-		}
+		ButtonsSlot = -1;
+		return;
+	}
+	CTxdStore::AddRef(ButtonsSlot);
+	auto *previousDictionary = RwTexDictionaryGetCurrent();
+	CTxdStore::SetCurrentTxd(ButtonsSlot);
+#if 0  // unused
+	ButtonSprite[BUTTON_UP].SetTexture("up");
+	ButtonSprite[BUTTON_DOWN].SetTexture("down");
+	ButtonSprite[BUTTON_LEFT].SetTexture("left");
+	ButtonSprite[BUTTON_RIGHT].SetTexture("right");
+#endif
+	ButtonSprite[BUTTON_CROSS].SetTexture("cross");
+	ButtonSprite[BUTTON_CIRCLE].SetTexture("circle");
+	ButtonSprite[BUTTON_SQUARE].SetTexture("square");
+	ButtonSprite[BUTTON_TRIANGLE].SetTexture("triangle");
+	ButtonSprite[BUTTON_L1].SetTexture("l1");
+	ButtonSprite[BUTTON_L2].SetTexture("l2");
+	ButtonSprite[BUTTON_L3].SetTexture("l3");
+	ButtonSprite[BUTTON_R1].SetTexture("r1");
+	ButtonSprite[BUTTON_R2].SetTexture("r2");
+	ButtonSprite[BUTTON_R3].SetTexture("r3");
+	RwTexDictionarySetCurrent(previousDictionary);
+	for (int i = BUTTON_CROSS; i <= BUTTON_R3; i++) {
+		if (ButtonSprite[i].m_pTexture)
+			continue;
+		for (int j = 0; j < MAX_BUTTON_ICONS; j++)
+			ButtonSprite[j].Delete();
+		CTxdStore::RemoveTxdSlot(ButtonsSlot);
+		ButtonsSlot = -1;
+		break;
 	}
 }
 #endif // BUTTON_ICONS

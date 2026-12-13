@@ -563,6 +563,30 @@ bool LoadINISettings()
 			if (option.m_Action < MENUACTION_NOTHING && option.m_CFO->save) {
 				// Migrate from old .ini to new .ini
 				// Old values can only be int8, new ones can contain float if it is slider
+#ifdef GAMEPAD_MENU
+				if (option.m_CFO->value == &CMenuManager::m_PrefsControllerType) {
+					int32 style = CMenuManager::CONTROLLER_PLAYSTATION;
+					const auto controller = cfg.get("Controller");
+					if (controller.has("ButtonStyle")) {
+						const auto value = controller.get("ButtonStyle");
+						char *end;
+						const long parsed = strtol(value.c_str(), &end, 10);
+						if (end != value.c_str() && *end == '\0' && parsed >= 0 && parsed < CMenuManager::CONTROLLER_STYLE_COUNT)
+							style = parsed;
+					} else {
+						int32 legacyType = 0;
+						if (!ReadIniIfExists("Controller", "Type", &legacyType) && migrate)
+							ReadIniIfExists("FrontendOptions", "Type", &legacyType);
+						switch (legacyType) {
+						case 3:
+						case 4: style = CMenuManager::CONTROLLER_XBOX; break;
+						case 5: style = CMenuManager::CONTROLLER_NINTENDO; break;
+						default: style = CMenuManager::CONTROLLER_PLAYSTATION; break;
+						}
+					}
+					CMenuManager::m_PrefsControllerType = style;
+				} else
+#endif
 				if (migrate && ReadIniIfExists("FrontendOptions", option.m_CFO->save, (int8*)option.m_CFO->value))
 					cfg["FrontendOptions"].remove(option.m_CFO->save);
 				else if (option.m_Action == MENUACTION_CFO_SLIDER)

@@ -355,7 +355,7 @@ enum Config {
 //#	define PS2_MENU_USEALLPAGEICONS
 #else
 
-#	if defined(XINPUT) || defined(GTA_HANDHELD)
+#	if defined(XINPUT) || defined(GTA_HANDHELD) || defined(LIBRW_SDL2)
 #		define GAMEPAD_MENU		// Add gamepad menu
 #	endif
 
