@@ -180,7 +180,8 @@ CProjectileInfo::AddProjectile(CEntity *entity, eWeaponType weapon, CVector pos,
 void
 CProjectileInfo::RemoveProjectile(CProjectileInfo *info, CProjectile *projectile)
 {
-	RemoveNotAdd(info->m_pSource, info->m_eWeaponType, projectile->GetPosition());
+	info->m_vecPos = projectile->GetPosition();
+	RemoveNotAdd(info->m_pSource, info->m_eWeaponType, info->m_vecPos);
 #ifdef SQUEEZE_PERFORMANCE
 	projectileInUse--;
 #endif
@@ -265,7 +266,8 @@ CProjectileInfo::Update()
 			RemoveProjectile(&gaProjectileInfo[i], ms_apProjectile[i]);
 		}
 
-		gaProjectileInfo[i].m_vecPos = ms_apProjectile[i]->GetPosition();
+		if (gaProjectileInfo[i].m_bInUse)
+			gaProjectileInfo[i].m_vecPos = ms_apProjectile[i]->GetPosition();
 	}
 }
 
