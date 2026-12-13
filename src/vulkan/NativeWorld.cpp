@@ -58,6 +58,24 @@ using ImageBinding = std::pair<VkImageView, VkSampler>;
 using PipelineKey = std::tuple<Shader, VkFormat, VkFormat, VkFrontFace, VkPrimitiveTopology, VkCullModeFlags,
                                bool, bool, bool, VkBlendFactor, VkBlendFactor>;
 
+struct WorldFrame {
+    explicit WorldFrame(VkDevice device) : device(device) {}
+    ~WorldFrame();
+    bool Open(VkPhysicalDevice physical);
+
+    VkDevice device;
+    WorldUniformBuffer uniforms;
+    WorldUniformBuffer skinUniforms;
+    VkDescriptorPool pool{};
+    VkBuffer meshBuffer{};
+    VkDeviceMemory meshMemory{};
+    unsigned char *meshData = nullptr;
+    VkDeviceSize usedMeshBytes = 0;
+    std::unordered_map<rw::Geometry *, GeometryDraw> geometryThisFrame;
+    std::map<std::tuple<ImageBinding, ImageBinding, bool>, VkDescriptorSet> descriptors;
+    std::vector<VkDescriptorSet> descriptorSets;
+};
+
 struct NativeWorld {
     explicit NativeWorld(Panel &panel) : panel(panel) {}
     ~NativeWorld();
@@ -76,21 +94,13 @@ struct NativeWorld {
     Panel &panel;
     rw::Camera *camera = nullptr;
     NativeWorldProbeStats stats;
-    WorldUniformBuffer uniforms;
-    WorldUniformBuffer skinUniforms;
     Texture white;
     VkDescriptorSetLayout setLayout{};
-    VkDescriptorPool pool{};
     VkPipelineLayout layout{};
     VkPipelineCache cache{};
     VkShaderModule shaders[ShaderCount][2]{};
-    VkBuffer meshBuffer{};
-    VkDeviceMemory meshMemory{};
-    unsigned char *meshData = nullptr;
-    VkDeviceSize usedMeshBytes = 0;
-    std::unordered_map<rw::Geometry *, GeometryDraw> geometryThisFrame;
-    std::map<std::tuple<ImageBinding, ImageBinding, bool>, VkDescriptorSet> descriptors;
-    std::vector<VkDescriptorSet> descriptorSets;
+    std::vector<std::unique_ptr<WorldFrame>> frames;
+    WorldFrame *frame = nullptr;
     std::map<PipelineKey, VkPipeline> pipelines;
     std::string profilePath;
     size_t warmedPipelines = 0;
@@ -243,13 +253,10 @@ VkShaderModule LoadModule(VkDevice device, const std::string &filename)
     return module;
 }
 
-bool NativeWorld::Open()
+bool WorldFrame::Open(VkPhysicalDevice physical)
 {
-    const auto device = panel.Device();
-    const auto physical = panel.PhysicalDevice();
     if (uniforms.Open(physical, device, DrawCapacity, sizeof(VehicleUniforms)) != VK_SUCCESS ||
-        skinUniforms.Open(physical, device, SkinDrawCapacity, sizeof(RimSkinUniforms)) != VK_SUCCESS ||
-        CreateWorldSetLayout(device, 2, &setLayout) != VK_SUCCESS)
+        skinUniforms.Open(physical, device, SkinDrawCapacity, sizeof(RimSkinUniforms)) != VK_SUCCESS)
         return false;
     const VkDescriptorPoolSize sizes[] = {
         {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, DrawCapacity},
@@ -259,27 +266,8 @@ bool NativeWorld::Open()
     poolInfo.maxSets = DrawCapacity;
     poolInfo.poolSizeCount = 2;
     poolInfo.pPoolSizes = sizes;
-    VkPipelineLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-    layoutInfo.setLayoutCount = 1;
-    layoutInfo.pSetLayouts = &setLayout;
-    VkPipelineCacheCreateInfo cacheInfo{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
-    if (vkCreateDescriptorPool(device, &poolInfo, nullptr, &pool) != VK_SUCCESS ||
-        vkCreatePipelineLayout(device, &layoutInfo, nullptr, &layout) != VK_SUCCESS ||
-        vkCreatePipelineCache(device, &cacheInfo, nullptr, &cache) != VK_SUCCESS)
+    if (vkCreateDescriptorPool(device, &poolInfo, nullptr, &pool) != VK_SUCCESS)
         return false;
-    const char *directory = std::getenv("RE3_VK_SHADER_DIR");
-    const std::string root = directory && *directory ? directory : RE3_VK_SHADER_DIR;
-    static constexpr const char *names[] = {"default", "default-local-lights", "gta3-vehicle", "skin",
-                                            "skin-local-lights", "gta3-world", "gta3-rim", "gta3-rim-skin",
-                                            "gta3-gloss", "im3d", "material-envmap", "material-envmap-local-lights"};
-    static_assert(std::size(names) == BaseShaderCount);
-    for (size_t i = 0; i < ShaderCount; ++i) {
-        const auto stem = root + "/" + names[i % BaseShaderCount] + (i < BaseShaderCount ? "" : "-no-alpha-test");
-        shaders[i][0] = LoadModule(device, stem + ".vert.spv");
-        shaders[i][1] = LoadModule(device, stem + ".frag.spv");
-        if (!shaders[i][0] || !shaders[i][1])
-            return false;
-    }
     VkBufferCreateInfo bufferInfo{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
     bufferInfo.size = MeshCapacity;
     bufferInfo.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
@@ -305,6 +293,52 @@ bool NativeWorld::Open()
         vkMapMemory(device, meshMemory, 0, VK_WHOLE_SIZE, 0, &mapped) != VK_SUCCESS)
         return false;
     meshData = static_cast<unsigned char *>(mapped);
+
+    return true;
+}
+
+WorldFrame::~WorldFrame()
+{
+    vkDestroyDescriptorPool(device, pool, nullptr);
+    if (meshData)
+        vkUnmapMemory(device, meshMemory);
+    vkDestroyBuffer(device, meshBuffer, nullptr);
+    vkFreeMemory(device, meshMemory, nullptr);
+}
+
+bool NativeWorld::Open()
+{
+    const auto device = panel.Device();
+    const auto physical = panel.PhysicalDevice();
+    if (CreateWorldSetLayout(device, 2, &setLayout) != VK_SUCCESS)
+        return false;
+    VkPipelineLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    layoutInfo.setLayoutCount = 1;
+    layoutInfo.pSetLayouts = &setLayout;
+    VkPipelineCacheCreateInfo cacheInfo{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
+    if (vkCreatePipelineLayout(device, &layoutInfo, nullptr, &layout) != VK_SUCCESS ||
+        vkCreatePipelineCache(device, &cacheInfo, nullptr, &cache) != VK_SUCCESS)
+        return false;
+    const char *directory = std::getenv("RE3_VK_SHADER_DIR");
+    const std::string root = directory && *directory ? directory : RE3_VK_SHADER_DIR;
+    static constexpr const char *names[] = {"default", "default-local-lights", "gta3-vehicle", "skin",
+                                            "skin-local-lights", "gta3-world", "gta3-rim", "gta3-rim-skin",
+                                            "gta3-gloss", "im3d", "material-envmap", "material-envmap-local-lights"};
+    static_assert(std::size(names) == BaseShaderCount);
+    for (size_t i = 0; i < ShaderCount; ++i) {
+        const auto stem = root + "/" + names[i % BaseShaderCount] + (i < BaseShaderCount ? "" : "-no-alpha-test");
+        shaders[i][0] = LoadModule(device, stem + ".vert.spv");
+        shaders[i][1] = LoadModule(device, stem + ".frag.spv");
+        if (!shaders[i][0] || !shaders[i][1])
+            return false;
+    }
+    frames.reserve(panel.FrameSlotCount());
+    for (unsigned i = 0; i < panel.FrameSlotCount(); ++i) {
+        auto slot = std::make_unique<WorldFrame>(device);
+        if (!slot->Open(physical))
+            return false;
+        frames.push_back(std::move(slot));
+    }
 
     VkCommandPool commandPool{};
     VkCommandPoolCreateInfo commands{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
@@ -350,12 +384,8 @@ NativeWorld::~NativeWorld()
             vkDestroyShaderModule(device, module, nullptr);
     vkDestroyPipelineCache(device, cache, nullptr);
     vkDestroyPipelineLayout(device, layout, nullptr);
-    vkDestroyDescriptorPool(device, pool, nullptr);
+    frames.clear();
     vkDestroyDescriptorSetLayout(device, setLayout, nullptr);
-    if (meshData)
-        vkUnmapMemory(device, meshMemory);
-    vkDestroyBuffer(device, meshBuffer, nullptr);
-    vkFreeMemory(device, meshMemory, nullptr);
 }
 
 void NativeWorld::PrewarmPipelines()
@@ -409,22 +439,25 @@ void NativeWorld::StorePipelines() const
 void NativeWorld::BeginFrame()
 {
     stats = {};
-    uniforms.Reset();
-    skinUniforms.Reset();
-    geometryThisFrame.clear();
-    // Panel::BeginFrame has retired every prior use. Keep pool allocations,
+    frame = frames[panel.FrameSlot()].get();
+    frame->uniforms.Reset();
+    frame->skinUniforms.Reset();
+    frame->geometryThisFrame.clear();
+    // Panel::BeginFrame has retired this slot. Keep its pool allocations,
     // but rewrite each set on its first use with this frame's resources.
-    descriptors.clear();
-    usedMeshBytes = 0;
+    frame->descriptors.clear();
+    frame->usedMeshBytes = 0;
 }
 
 bool NativeWorld::Stage(const void *source, VkDeviceSize bytes, VkDeviceSize &offset)
 {
-    offset = (usedMeshBytes + 3) & ~VkDeviceSize(3);
+    if (!frame)
+        return false;
+    offset = (frame->usedMeshBytes + 3) & ~VkDeviceSize(3);
     if (offset > MeshCapacity || bytes > MeshCapacity - offset)
         return false;
-    std::memcpy(meshData + offset, source, bytes);
-    usedMeshBytes = offset + bytes;
+    std::memcpy(frame->meshData + offset, source, bytes);
+    frame->usedMeshBytes = offset + bytes;
     return true;
 }
 
@@ -439,7 +472,7 @@ bool NativeWorld::UploadGeometry(rw::Geometry &geometry, GeometryDraw &output)
     const auto *skin = rw::Skin::get(&geometry);
     const bool skinned = skin && skin->numBones > 0 && skin->numBones <= 256 && skin->weights && skin->indices;
     const bool split = skinned && skin->numBones > 64;
-    auto offset = (usedMeshBytes + 3) & ~VkDeviceSize(3);
+    auto offset = (frame->usedMeshBytes + 3) & ~VkDeviceSize(3);
     const auto &morph = geometry.morphTargets[0];
     const auto baseVertex = [&](uint32_t i) {
         WorldVertex value;
@@ -472,11 +505,11 @@ bool NativeWorld::UploadGeometry(rw::Geometry &geometry, GeometryDraw &output)
         for (int i = 0; i < geometry.numVertices; ++i) {
             if (skinned) {
                 const auto value = skinVertex(i, nullptr);
-                std::memcpy(meshData + offset, &value, sizeof(value));
+                std::memcpy(frame->meshData + offset, &value, sizeof(value));
                 offset += sizeof(value);
             } else {
                 const auto value = baseVertex(i);
-                std::memcpy(meshData + offset, &value, sizeof(value));
+                std::memcpy(frame->meshData + offset, &value, sizeof(value));
                 offset += sizeof(value);
             }
         }
@@ -519,17 +552,17 @@ bool NativeWorld::UploadGeometry(rw::Geometry &geometry, GeometryDraw &output)
             for (uint32_t j = 0; j < mesh->numIndices; ++j) {
                 const auto index = mesh->indices[j];
                 const auto value = skinVertex(index, remap.data());
-                std::memcpy(meshData + vertexOffset + index * sizeof(value), &value, sizeof(value));
+                std::memcpy(frame->meshData + vertexOffset + index * sizeof(value), &value, sizeof(value));
             }
             offset += vertexBytes;
         }
         if (bytes > MeshCapacity - offset)
             return false;
-        std::memcpy(meshData + offset, mesh->indices, bytes);
+        std::memcpy(frame->meshData + offset, mesh->indices, bytes);
         output.meshes.push_back({vertexOffset, offset, mesh->numIndices, mesh->material, alpha, std::move(palette)});
         offset += bytes;
     }
-    usedMeshBytes = offset;
+    frame->usedMeshBytes = offset;
     return true;
 }
 
@@ -537,23 +570,23 @@ VkDescriptorSet NativeWorld::Descriptor(const VkDescriptorImageInfo &base, const
 {
     const auto key = std::make_tuple(ImageBinding{base.imageView, base.sampler},
                                     ImageBinding{effect.imageView, effect.sampler}, skinned);
-    auto it = descriptors.find(key);
-    if (it != descriptors.end())
+    auto it = frame->descriptors.find(key);
+    if (it != frame->descriptors.end())
         return it->second;
     const auto device = panel.Device();
-    const auto slot = descriptors.size();
-    if (slot == descriptorSets.size()) {
+    const auto slot = frame->descriptors.size();
+    if (slot == frame->descriptorSets.size()) {
         VkDescriptorSetAllocateInfo allocation{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
-        allocation.descriptorPool = pool;
+        allocation.descriptorPool = frame->pool;
         allocation.descriptorSetCount = 1;
         allocation.pSetLayouts = &setLayout;
         VkDescriptorSet set{};
         if (vkAllocateDescriptorSets(device, &allocation, &set) != VK_SUCCESS)
             return VK_NULL_HANDLE;
-        descriptorSets.push_back(set);
+        frame->descriptorSets.push_back(set);
     }
-    const auto result = descriptorSets[slot];
-    auto buffer = (skinned ? skinUniforms : uniforms).Descriptor();
+    const auto result = frame->descriptorSets[slot];
+    auto buffer = (skinned ? frame->skinUniforms : frame->uniforms).Descriptor();
     VkWriteDescriptorSet writes[3]{};
     for (uint32_t i = 0; i < 3; ++i) {
         writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
@@ -567,7 +600,7 @@ VkDescriptorSet NativeWorld::Descriptor(const VkDescriptorImageInfo &base, const
     writes[1].pImageInfo = &base;
     writes[2].pImageInfo = &effect;
     vkUpdateDescriptorSets(device, 3, writes, 0, nullptr);
-    descriptors.emplace(key, result);
+    frame->descriptors.emplace(key, result);
     return result;
 }
 
@@ -593,6 +626,8 @@ bool NativeWorld::DrawImmediate(rw::Camera &camera, const std::array<float, 16> 
     VkPrimitiveTopology topology, VkDeviceSize vertexOffset, uint32_t vertexCount,
     const uint16_t *indices, uint32_t indexCount)
 {
+    if (!frame)
+        return false;
     auto image = white.Descriptor();
     bool textureAlpha = false;
     auto *texture = static_cast<rw::Raster *>(rw::GetRenderStatePtr(rw::TEXTURERASTER));
@@ -631,15 +666,15 @@ bool NativeWorld::DrawImmediate(rw::Camera &camera, const std::array<float, 16> 
     data.alpha = WorldAlphaRange(alphaTest, rw::GetRenderState(rw::ALPHATESTREF) / 255.0f);
     const auto pipeline = Pipeline(ShaderForAlphaTest(Immediate3D, alphaTest), state);
     uint32_t offset{};
-    if (!pipeline || !uniforms.Append(data, offset))
+    if (!pipeline || !frame->uniforms.Append(data, offset))
         return false;
     const auto commands = panel.Commands();
     SetRenderViewport(commands, inverted);
     vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
     vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &set, 1, &offset);
-    vkCmdBindVertexBuffers(commands, 0, 1, &meshBuffer, &vertexOffset);
+    vkCmdBindVertexBuffers(commands, 0, 1, &frame->meshBuffer, &vertexOffset);
     if (indices) {
-        vkCmdBindIndexBuffer(commands, meshBuffer, indexOffset, VK_INDEX_TYPE_UINT16);
+        vkCmdBindIndexBuffer(commands, frame->meshBuffer, indexOffset, VK_INDEX_TYPE_UINT16);
         vkCmdDrawIndexed(commands, indexCount, 1, 0, 0, 0);
     } else {
         vkCmdDraw(commands, vertexCount, 1, 0, 0);
@@ -650,15 +685,15 @@ bool NativeWorld::DrawImmediate(rw::Camera &camera, const std::array<float, 16> 
 
 void NativeWorld::Draw(rw::Atomic &atomic)
 {
-    if (!camera || !atomic.geometry || !atomic.getFrame())
+    if (!frame || !camera || !atomic.geometry || !atomic.getFrame())
         return;
     auto &geometry = *atomic.geometry;
-    auto geometryIt = geometryThisFrame.find(&geometry);
-    if (geometryIt == geometryThisFrame.end()) {
+    auto geometryIt = frame->geometryThisFrame.find(&geometry);
+    if (geometryIt == frame->geometryThisFrame.end()) {
         GeometryDraw uploaded;
         if (!UploadGeometry(geometry, uploaded))
             return;
-        geometryIt = geometryThisFrame.emplace(&geometry, std::move(uploaded)).first;
+        geometryIt = frame->geometryThisFrame.emplace(&geometry, std::move(uploaded)).first;
     }
     const auto &draw = geometryIt->second;
     VehicleUniforms data;
@@ -747,7 +782,7 @@ void NativeWorld::Draw(rw::Atomic &atomic)
     VkPipeline boundPipeline = VK_NULL_HANDLE;
     const auto bindVertices = [&](VkDeviceSize offset) {
         if (boundVertices != offset) {
-            vkCmdBindVertexBuffers(commands, 0, 1, &meshBuffer, &offset);
+            vkCmdBindVertexBuffers(commands, 0, 1, &frame->meshBuffer, &offset);
             boundVertices = offset;
         }
     };
@@ -785,8 +820,8 @@ void NativeWorld::Draw(rw::Atomic &atomic)
                         meshShader = variant;
                         if (!environmentData)
                             environmentData.emplace();
-                        auto *frame = env.frame ? env.frame : camera->getFrame();
-                        environmentData->textureMatrix = NativeEnvironmentMatrix(*frame, rw::MatFX::envMapFlipU);
+                        auto *environmentFrame = env.frame ? env.frame : camera->getFrame();
+                        environmentData->textureMatrix = NativeEnvironmentMatrix(*environmentFrame, rw::MatFX::envMapFlipU);
                         const float clamp = rw::MatFX::envMapApplyLight ? 0.0f : 1.0f;
                         environmentData->colorClamp = {clamp, clamp, clamp, clamp};
                         environmentData->environmentColor = Color(rw::MatFX::envMapUseMatColor ?
@@ -816,7 +851,7 @@ void NativeWorld::Draw(rw::Atomic &atomic)
         if (!set)
             continue;
         bindVertices(mesh.vertexOffset);
-        vkCmdBindIndexBuffer(commands, meshBuffer, mesh.indexOffset, VK_INDEX_TYPE_UINT16);
+        vkCmdBindIndexBuffer(commands, frame->meshBuffer, mesh.indexOffset, VK_INDEX_TYPE_UINT16);
         if (skinned) {
             auto &skinData = skinnedData->skinned;
             for (size_t i = 0; i < std::min(pose.size(), skinData.bones.size()); ++i)
@@ -837,18 +872,18 @@ void NativeWorld::Draw(rw::Atomic &atomic)
                 continue;
             bool allocated;
             if (skinned) {
-                allocated = shader == RimSkin ? skinUniforms.AppendWithPrefix(common, *skinnedData, offset) :
-                                                skinUniforms.AppendWithPrefix(common, skinnedData->skinned, offset);
+                allocated = shader == RimSkin ? frame->skinUniforms.AppendWithPrefix(common, *skinnedData, offset) :
+                                                frame->skinUniforms.AppendWithPrefix(common, skinnedData->skinned, offset);
             } else if (shader == LightmappedWorld) {
-                allocated = uniforms.AppendWithPrefix(common, *lightmapData, offset);
+                allocated = frame->uniforms.AppendWithPrefix(common, *lightmapData, offset);
             } else if (shader == Rim) {
-                allocated = uniforms.AppendWithPrefix(common, *rimData, offset);
+                allocated = frame->uniforms.AppendWithPrefix(common, *rimData, offset);
             } else if (environment) {
-                allocated = uniforms.AppendWithPrefix(common, *environmentData, offset);
+                allocated = frame->uniforms.AppendWithPrefix(common, *environmentData, offset);
             } else if (shader == Vehicle) {
-                allocated = uniforms.Append(data, offset);
+                allocated = frame->uniforms.Append(data, offset);
             } else {
-                allocated = uniforms.Append(common, offset);
+                allocated = frame->uniforms.Append(common, offset);
             }
             if (!allocated)
                 continue;
@@ -879,7 +914,7 @@ void NativeWorld::Draw(rw::Atomic &atomic)
         glossData.eye = Vector(camera->getFrame()->getLTM()->pos);
         glossData.reflection[0] = CustomPipes::GlossMult;
         uint32_t offset{};
-        if (!uniforms.Append(glossData, offset))
+        if (!frame->uniforms.Append(glossData, offset))
             return;
         vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
         for (const auto &mesh : draw.meshes) {
@@ -893,7 +928,7 @@ void NativeWorld::Draw(rw::Atomic &atomic)
             if (!set)
                 continue;
             bindVertices(mesh.vertexOffset);
-            vkCmdBindIndexBuffer(commands, meshBuffer, mesh.indexOffset, VK_INDEX_TYPE_UINT16);
+            vkCmdBindIndexBuffer(commands, frame->meshBuffer, mesh.indexOffset, VK_INDEX_TYPE_UINT16);
             vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &set, 1, &offset);
             vkCmdDrawIndexed(commands, mesh.count, 1, 0, 0, 0);
             ++stats.meshDraws;
