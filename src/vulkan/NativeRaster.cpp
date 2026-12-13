@@ -353,6 +353,11 @@ rw::bool32 FromImage(Raster *raster, rw::Image *image)
         // These shaders keep librw GLSL's 1-v lookup. Match GL's lock row order.
         uint8_t *input = image->pixels + size_t(image->height - 1 - y) * image->stride;
         uint8_t *output = raster->pixels + size_t(y) * raster->stride;
+        if (image->depth == 32) {
+            // D3D8 palette loading and DXT decoding already produce RGBA rows.
+            std::memcpy(output, input, size_t(image->width) * 4);
+            continue;
+        }
         for (int x = 0; x < image->width; ++x, input += image->bpp, output += 4) {
             switch (image->depth) {
             case 4:
@@ -361,7 +366,6 @@ rw::bool32 FromImage(Raster *raster, rw::Image *image)
                 break;
             case 16: rw::conv_RGBA8888_from_ARGB1555(output, input); break;
             case 24: rw::conv_RGBA8888_from_RGB888(output, input); break;
-            case 32: std::memcpy(output, input, 4); break;
             }
         }
     }
