@@ -525,6 +525,7 @@ public:
 	void InitialisePoliceRadio();
 	void ResetPoliceRadio();
 	void SetMissionScriptPoliceAudio(uint32 sfx);
+	void ClearMissionScriptPoliceAudio();
 	int8 GetMissionScriptPoliceAudioPlayingStatus();
 	void DoPoliceRadioCrackle();
 	void ServicePoliceRadio();

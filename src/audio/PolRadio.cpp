@@ -113,6 +113,17 @@ cAudioManager::SetMissionScriptPoliceAudio(uint32 sfx)
 	}
 }
 
+void
+cAudioManager::ClearMissionScriptPoliceAudio()
+{
+#ifdef GTA_PS2
+	if (g_nMissionAudioSfx != TOTAL_AUDIO_SAMPLES && g_nMissionAudioPlayingStatus == PLAY_STATUS_PLAYING)
+		SampleManager.StopChannel(CHANNEL_POLICE_RADIO);
+#endif
+	g_nMissionAudioSfx = TOTAL_AUDIO_SAMPLES;
+	g_nMissionAudioPlayingStatus = PLAY_STATUS_FINISHED;
+}
+
 int8
 cAudioManager::GetMissionScriptPoliceAudioPlayingStatus()
 {
