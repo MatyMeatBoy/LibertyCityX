@@ -221,7 +221,9 @@ cAudioManager::ServicePoliceRadioChannel(uint8 wantedLevel)
 		if (m_sPoliceRadioQueue.m_nSamplesInQueue == 0) bChannelOpen = FALSE;
 		if (cWait) {
 #ifdef FIX_BUGS
-			cWait -= CTimer::GetLogicalFramesPassed();
+			// A catch-up update can consume more logical ticks than are left.
+			const uint32 elapsed = CTimer::GetLogicalFramesPassed();
+			cWait = elapsed < uint32(cWait) ? cWait - int(elapsed) : 0;
 #else
 			--cWait;
 #endif
