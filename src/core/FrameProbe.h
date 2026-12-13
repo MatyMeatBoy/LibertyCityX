@@ -30,11 +30,16 @@ public:
 	void BeginPresent();
 	void EndPresent();
 	static void RecordPlayerCollision(int planned, int tested, const CEntity *blockingEntity);
+	static bool IsCoverageEnabled();
+	static void RecordPlayerWeapon(unsigned type);
+	static void RecordExplosion(unsigned type);
+	static void RecordRenderedVehicle(int model);
 
 private:
 	static thread_local FrameProbe *current;
 	FrameProbe *previous = nullptr;
 	bool active;
+	bool coverageEnabled = false;
 	uint64 beginNs = 0;
 	uint64 gameBeginNs = 0;
 	uint64 gameEndNs = 0;
@@ -56,5 +61,7 @@ private:
 	uint32 collisionEarlyRollbacks = 0;
 	int32 collisionBlockerType = 0;
 	int32 collisionBlockerModel = -1;
+	uint32 weaponUseMask = 0;
+	uint64 renderedVehicles = 0;
 };
 #endif

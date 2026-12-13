@@ -3,8 +3,10 @@
 #ifdef __linux__
 #include "FrameProbe.h"
 #include "Camera.h"
+#include "Clock.h"
 #include "CutsceneMgr.h"
 #include "Frontend.h"
+#include "ModelIndices.h"
 #include "Pad.h"
 #include "PlayerInfo.h"
 #include "PlayerPed.h"
@@ -12,6 +14,8 @@
 #include "Streaming.h"
 #include "Timer.h"
 #include "Vehicle.h"
+#include "Weather.h"
+#include "Zones.h"
 #include "skeleton.h"
 
 #include <inttypes.h>
@@ -50,12 +54,19 @@ struct Sample {
 	CVector facing{0, 0, 0};
 	CVector velocity{0, 0, 0};
 	CVector camera;
+	int zone, level, weatherFrom, weatherTo, clockMinutes, weapon;
+	float weatherBlend, rain, fog;
+	uint32 weaponUseMask, explosionMask, explosionCount;
+	uint64 renderedVehicles;
 };
 
 struct Trace {
 	const char *path = getenv("RE3_FRAME_TRACE");
+	const bool coverage = getenv("RE3_FRAME_COVERAGE") != nullptr;
 	std::vector<Sample> samples;
 	size_t rejected = 0;
+	uint32 pendingExplosionMask = 0;
+	uint32 pendingExplosionCount = 0;
 
 	Trace()
 	{
@@ -89,13 +100,16 @@ struct Trace {
 				"accelerate,brake,steering,stream_ns,cd_wait_ns,cd_wait_count,stream_pending,"
 				"render_list_ns,scene_draw_ns,present_end_ns,collision_steps,collision_checks,collision_rollbacks,"
 				"collision_early_rollbacks,collision_blocker_type,collision_blocker_model,"
-				"stream_request_ns,stream_evict_ns,stream_load_ns\n");
+				"stream_request_ns,stream_evict_ns,stream_load_ns");
+		if (coverage)
+			fputs(",zone,level,clock_minutes,weather_from,weather_to,weather_blend,rain,fog,weapon,weapon_use_mask,explosion_mask,explosion_count,stock_vehicle_render_mask", file);
+		fputc('\n', file);
 		for (const Sample &s : samples) {
 			fprintf(file, "%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64
 					",%u,%u,%u,%.4f,%u,%d,%d,%d,%d,%d,%d,%d,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f"
 					",%.6f,%.6f,%.6f,%.4f,%u,%d,%.6f,%d,%d,%d,%" PRIu64 ",%" PRIu64 ",%u,%d"
 					",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%u,%u,%u,%u,%d,%d"
-					",%" PRIu64 ",%" PRIu64 ",%" PRIu64 "\n",
+					",%" PRIu64 ",%" PRIu64 ",%" PRIu64,
 					uint64_t(s.begin), uint64_t(s.game), uint64_t(s.audio), uint64_t(s.render),
 					uint64_t(s.present), uint64_t(s.end), s.gameMs, s.frame, s.logical, s.stepMs, s.missionStepMs,
 					s.paused, s.menu, s.cutscene, s.controls, s.mission, s.hasPlayer, s.vehicle,
@@ -108,6 +122,12 @@ struct Trace {
 					s.collisionSteps, s.collisionChecks, s.collisionRollbacks, s.collisionEarlyRollbacks,
 					s.collisionBlockerType, s.collisionBlockerModel,
 					uint64_t(s.streamRequest), uint64_t(s.streamEvict), uint64_t(s.streamLoad));
+			if (coverage)
+				fprintf(file, ",%d,%d,%d,%d,%d,%.5f,%.5f,%.5f,%d,%u,%u,%u,%" PRIu64,
+					s.zone, s.level, s.clockMinutes, s.weatherFrom, s.weatherTo,
+					s.weatherBlend, s.rain, s.fog, s.weapon, s.weaponUseMask,
+					s.explosionMask, s.explosionCount, uint64_t(s.renderedVehicles));
+			fputc('\n', file);
 		}
 		fprintf(file, "# samples=%zu rejected=%zu cap=%d\n", samples.size(), rejected, RsGlobal.maxFPS);
 		if (ferror(file))
@@ -125,6 +145,35 @@ Trace &GetTrace()
 }
 
 thread_local FrameProbe *FrameProbe::current = nullptr;
+
+bool FrameProbe::IsCoverageEnabled()
+{
+	return current && current->coverageEnabled;
+}
+
+void FrameProbe::RecordPlayerWeapon(unsigned type)
+{
+	if (IsCoverageEnabled() && type < 32)
+		current->weaponUseMask |= uint32(1) << type;
+}
+
+void FrameProbe::RecordExplosion(unsigned type)
+{
+	// Keyboard cheats can create explosions between two Idle callbacks.
+	Trace &trace = GetTrace();
+	if (trace.coverage && trace.samples.capacity() && type < 32) {
+		trace.pendingExplosionMask |= uint32(1) << type;
+		++trace.pendingExplosionCount;
+	}
+}
+
+void FrameProbe::RecordRenderedVehicle(int model)
+{
+	static_assert(MI_FIRST_VEHICLE == 90 && MI_GHOST - MI_FIRST_VEHICLE < 64,
+		"coverage mask must match the stock vehicle catalogue");
+	if (IsCoverageEnabled() && model >= MI_FIRST_VEHICLE && model <= MI_GHOST)
+		current->renderedVehicles |= uint64(1) << (model - MI_FIRST_VEHICLE);
+}
 
 void FrameProbe::RecordPlayerCollision(int planned, int tested, const CEntity *blockingEntity)
 {
@@ -181,6 +230,7 @@ FrameProbe::Section::~Section()
 FrameProbe::FrameProbe() : active(GetTrace().samples.capacity() != 0)
 {
 	if (active) {
+		coverageEnabled = GetTrace().coverage;
 		previous = current;
 		current = this;
 		beginNs = Now();
@@ -284,6 +334,23 @@ FrameProbe::~FrameProbe()
 		s.steering = pad->GetSteeringLeftRight();
 	}
 	s.camera = TheCamera.GetPosition();
+	if (trace.coverage) {
+		s.zone = player ? int(CTheZones::GetIndexForZonePointer(CTheZones::FindSmallestZonePosition(&s.player))) : -1;
+		s.level = CGame::currLevel;
+		s.clockMinutes = CClock::GetHours() * 60 + CClock::GetMinutes();
+		s.weatherFrom = CWeather::OldWeatherType;
+		s.weatherTo = CWeather::NewWeatherType;
+		s.weatherBlend = CWeather::InterpolationValue;
+		s.rain = CWeather::Rain;
+		s.fog = CWeather::Foggyness;
+		s.weapon = ped ? ped->GetWeapon()->m_eWeaponType : -1;
+		s.weaponUseMask = weaponUseMask;
+		s.explosionMask = trace.pendingExplosionMask;
+		s.explosionCount = trace.pendingExplosionCount;
+		trace.pendingExplosionMask = 0;
+		trace.pendingExplosionCount = 0;
+		s.renderedVehicles = renderedVehicles;
+	}
 	trace.samples.push_back(s);
 }
 #endif

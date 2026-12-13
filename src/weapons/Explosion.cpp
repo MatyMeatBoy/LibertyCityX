@@ -8,6 +8,7 @@
 #include "Entity.h"
 #include "EventList.h"
 #include "Explosion.h"
+#include "FrameProbe.h"
 #include "General.h"
 #include "Fire.h"
 #include "Pad.h"
@@ -308,6 +309,9 @@ CExplosion::AddExplosion(CEntity *explodingEntity, CEntity *culprit, eExplosionT
 
 	TheCamera.CamShake(0.6f, pos.x, pos.y, pos.z);
 	CPad::GetPad(0)->StartShake_Distance(300, 128, pos.x, pos.y, pos.z);
+#ifdef __linux__
+	FrameProbe::RecordExplosion(type);
+#endif
 	return true;
 }
 

@@ -1,4 +1,5 @@
 #include "common.h"
+#include "FrameProbe.h"
 
 #include "Weapon.h"
 #include "AnimBlendAssociation.h"
@@ -288,6 +289,10 @@ CWeapon::Fire(CEntity *shooter, CVector *fireSource)
 
 				DMAudio.PlayOneShot(shooterPed->m_audioEntityId, SOUND_WEAPON_SHOT_FIRED, 0.0f);
 			}
+#ifdef __linux__
+			if (isPlayer)
+				FrameProbe::RecordPlayerWeapon(m_eWeaponType);
+#endif
 
 			if (m_nAmmoInClip > 0) m_nAmmoInClip--;
 			if (m_nAmmoTotal > 0 && (m_nAmmoTotal < 25000 || isPlayer)) m_nAmmoTotal--;
@@ -328,6 +333,10 @@ CWeapon::Fire(CEntity *shooter, CVector *fireSource)
 		}
 
 		FireMelee(shooter, *source);
+#ifdef __linux__
+		if (FrameProbe::IsCoverageEnabled() && shooter == FindPlayerPed())
+			FrameProbe::RecordPlayerWeapon(m_eWeaponType);
+#endif
 	}
 
 	if ( m_eWeaponType == WEAPONTYPE_UNARMED || m_eWeaponType == WEAPONTYPE_BASEBALLBAT )
@@ -349,6 +358,10 @@ CWeapon::FireFromCar(CAutomobile *shooter, bool left)
 
 	if ( FireInstantHitFromCar(shooter, left) )
 	{
+#ifdef __linux__
+		if (FrameProbe::IsCoverageEnabled() && shooter == FindPlayerVehicle())
+			FrameProbe::RecordPlayerWeapon(m_eWeaponType);
+#endif
 		DMAudio.PlayOneShot(shooter->m_audioEntityId, SOUND_WEAPON_SHOT_FIRED, 0.0f);
 
 		if ( m_nAmmoInClip > 0 ) m_nAmmoInClip--;

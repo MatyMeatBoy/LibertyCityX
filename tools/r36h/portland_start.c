@@ -36,7 +36,30 @@ static const struct RouteEvent drive[] = {
     {27000, SDLK_s, SDL_KEYDOWN}, {28000, SDLK_s, SDL_KEYUP},
     {30000, 0, SDL_QUIT},
 };
-static const char rain_keys[] = "ilovescotland";
+#define TAP_AT(ms, key) {ms, key, SDL_KEYDOWN}, {(ms) + 90, key, SDL_KEYUP}
+static const struct RouteEvent combat[] = {
+    /* Grant weapons through the game's input path, then cycle past the bat. */
+    TAP_AT(18000, SDLK_g), TAP_AT(18180, SDLK_u), TAP_AT(18360, SDLK_n), TAP_AT(18540, SDLK_s),
+    TAP_AT(18720, SDLK_g), TAP_AT(18900, SDLK_u), TAP_AT(19080, SDLK_n), TAP_AT(19260, SDLK_s),
+    TAP_AT(19440, SDLK_g), TAP_AT(19620, SDLK_u), TAP_AT(19800, SDLK_n), TAP_AT(19980, SDLK_s),
+    TAP_AT(21000, SDLK_KP_ENTER), TAP_AT(21500, SDLK_KP_ENTER),
+    {22500, SDLK_LCTRL, SDL_KEYDOWN}, {24500, SDLK_LCTRL, SDL_KEYUP},
+    /* Exercise vehicle explosions through the stock cheat in the test profile. */
+    TAP_AT(25500, SDLK_b), TAP_AT(25680, SDLK_a), TAP_AT(25860, SDLK_n), TAP_AT(26040, SDLK_g),
+    TAP_AT(26220, SDLK_b), TAP_AT(26400, SDLK_a), TAP_AT(26580, SDLK_n), TAP_AT(26760, SDLK_g),
+    TAP_AT(26940, SDLK_b), TAP_AT(27120, SDLK_a), TAP_AT(27300, SDLK_n), TAP_AT(27480, SDLK_g),
+    {32500, 0, SDL_QUIT},
+};
+#undef TAP_AT
+static const struct {
+    const char *name;
+    const char *keys;
+} weather_inputs[] = {
+    {"sunny", "skincancerforme"},
+    {"cloudy", "ilikescotland"},
+    {"rainy", "ilovescotland"},
+    {"foggy", "peasoup"},
+};
 
 static Uint32 play_delay_ms(void)
 {
@@ -138,7 +161,8 @@ int SDL_SetWindowDisplayMode(SDL_Window *window, const SDL_DisplayMode *mode)
 static size_t event_index;
 static Uint32 start, play_delay;
 static const struct RouteEvent *play;
-static size_t rain_count, count;
+static const char *weather_keys;
+static size_t weather_count, count;
 static int route_on_poll;
 static int player_ready;
 static Uint32 player_delay;
@@ -149,21 +173,31 @@ static void start_route(void)
 {
     start = SDL_GetTicks();
     play_delay = play_delay_ms();
-    play = getenv("RE3_PORTLAND_DRIVE") ? drive : walk;
-    if (getenv("RE3_PORTLAND_RAIN")) {
-        rain_count = (sizeof(rain_keys) - 1) * 2;
+    play = getenv("RE3_PORTLAND_COMBAT") ? combat : getenv("RE3_PORTLAND_DRIVE") ? drive : walk;
+    const char *weather = getenv("RE3_PORTLAND_WEATHER");
+    if (!weather && getenv("RE3_PORTLAND_RAIN"))
+        weather = "rainy";
+    if (weather) {
+        for (size_t i = 0; i < SDL_arraysize(weather_inputs); ++i)
+            if (SDL_strcmp(weather, weather_inputs[i].name) == 0)
+                weather_keys = weather_inputs[i].keys;
+        if (!weather_keys) {
+            fputs("portland_start: expected sunny, cloudy, rainy or foggy\n", stderr);
+            abort();
+        }
+        weather_count = SDL_strlen(weather_keys) * 2;
         if (play_delay < 7000)
             play_delay = 7000;
     }
-    count = SDL_arraysize(intro) + rain_count +
-        (play == drive ? SDL_arraysize(drive) : SDL_arraysize(walk));
+    count = SDL_arraysize(intro) + weather_count +
+        (play == combat ? SDL_arraysize(combat) : play == drive ? SDL_arraysize(drive) : SDL_arraysize(walk));
 }
 
 static void advance_route(void)
 {
     if (event_index == count)
         return;
-    const size_t play_start = SDL_arraysize(intro) + rain_count;
+    const size_t play_start = SDL_arraysize(intro) + weather_count;
     const int gameplay_event = event_index >= SDL_arraysize(intro);
     if (route_on_poll && gameplay_event && !player_ready)
         return;
@@ -176,7 +210,7 @@ static void advance_route(void)
         next = intro[event_index];
     } else if (event_index < play_start) {
         const size_t step = event_index - SDL_arraysize(intro);
-        next = (struct RouteEvent){21000 + 90 * (Uint32)step, rain_keys[step / 2],
+        next = (struct RouteEvent){21000 + 90 * (Uint32)step, weather_keys[step / 2],
                                   step % 2 ? SDL_KEYUP : SDL_KEYDOWN};
     } else {
         next = play[event_index - play_start];
@@ -256,7 +290,7 @@ void RE3DiagnosticPlayerReady(void)
         return;
 
     const Uint32 earliest = SDL_GetTicks() - start + 400;
-    const Uint32 first = rain_count ? 21000 : play[0].ms + play_delay;
+    const Uint32 first = weather_count ? 21000 : play[0].ms + play_delay;
     if (earliest > first)
         player_delay = earliest - first;
     player_ready = 1;

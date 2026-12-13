@@ -1,5 +1,6 @@
 #define WITHD3D
 #include "common.h"
+#include "FrameProbe.h"
 
 #if defined(RE3_VULKAN_ROAD_CAPTURE) && defined(LIBRW)
 #include <cstdio>
@@ -450,6 +451,9 @@ CRenderer::RenderOneNonRoad(CEntity *e)
 
 	// Render Peds in vehicle before vehicle itself
 	if(e->IsVehicle()){
+#ifdef __linux__
+		FrameProbe::RecordRenderedVehicle(e->GetModelIndex());
+#endif
 		veh = (CVehicle*)e;
 		if(veh->pDriver && veh->pDriver->m_nPedState == PED_DRIVING)
 			veh->pDriver->Render();
