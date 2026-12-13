@@ -60,6 +60,7 @@ struct Sample {
 	uint32 weaponUseMask, explosionMask, explosionCount;
 	uint64 renderedVehicles;
 	int drivenVehicle, remoteVehicle;
+	char district[9];
 };
 
 struct Trace {
@@ -104,7 +105,7 @@ struct Trace {
 				"collision_early_rollbacks,collision_blocker_type,collision_blocker_model,"
 				"stream_request_ns,stream_evict_ns,stream_load_ns");
 		if (coverage)
-			fputs(",zone,level,clock_minutes,weather_from,weather_to,weather_blend,rain,fog,weapon,weapon_use_mask,explosion_mask,explosion_count,stock_vehicle_render_mask,driven_vehicle,remote_vehicle", file);
+			fputs(",zone,level,clock_minutes,weather_from,weather_to,weather_blend,rain,fog,weapon,weapon_use_mask,explosion_mask,explosion_count,stock_vehicle_render_mask,driven_vehicle,remote_vehicle,district", file);
 		fputc('\n', file);
 		for (const Sample &s : samples) {
 			fprintf(file, "%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64
@@ -125,11 +126,11 @@ struct Trace {
 					s.collisionBlockerType, s.collisionBlockerModel,
 					uint64_t(s.streamRequest), uint64_t(s.streamEvict), uint64_t(s.streamLoad));
 			if (coverage)
-				fprintf(file, ",%d,%d,%d,%d,%d,%.5f,%.5f,%.5f,%d,%u,%u,%u,%" PRIu64 ",%d,%d",
+				fprintf(file, ",%d,%d,%d,%d,%d,%.5f,%.5f,%.5f,%d,%u,%u,%u,%" PRIu64 ",%d,%d,%s",
 					s.zone, s.level, s.clockMinutes, s.weatherFrom, s.weatherTo,
 					s.weatherBlend, s.rain, s.fog, s.weapon, s.weaponUseMask,
 					s.explosionMask, s.explosionCount, uint64_t(s.renderedVehicles),
-					s.drivenVehicle, s.remoteVehicle);
+					s.drivenVehicle, s.remoteVehicle, s.district);
 			fputc('\n', file);
 		}
 		fprintf(file, "# samples=%zu rejected=%zu cap=%d\n", samples.size(), rejected, RsGlobal.maxFPS);
@@ -338,7 +339,17 @@ FrameProbe::~FrameProbe()
 	}
 	s.camera = TheCamera.GetPosition();
 	if (trace.coverage) {
-		s.zone = player ? int(CTheZones::GetIndexForZonePointer(CTheZones::FindSmallestZonePosition(&s.player))) : -1;
+		CZone *zone = player ? CTheZones::FindSmallestZonePosition(&s.player) : nil;
+		s.zone = int(CTheZones::GetIndexForZonePointer(zone));
+		while (zone && zone->type == ZONE_INFO)
+			zone = zone->parent;
+		if (zone)
+			for (size_t i = 0; i < sizeof(zone->name) && zone->name[i]; ++i) {
+				const char ch = zone->name[i];
+				const bool ascii = (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') ||
+					(ch >= '0' && ch <= '9') || ch == '_' || ch == '-';
+				s.district[i] = ascii ? ch : '_';
+			}
 		s.level = player ? CTheZones::GetLevelFromPosition(&s.player) : CGame::currLevel;
 		s.clockMinutes = CClock::GetHours() * 60 + CClock::GetMinutes();
 		s.weatherFrom = CWeather::OldWeatherType;

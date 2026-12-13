@@ -36,6 +36,8 @@ def expected(catalogue):
             yield "fast_level_weather", f"{key}:{climate}", f"{name}, {climate}"
     for climate in WEATHER:
         yield "weather", climate, climate
+    for zone in catalogue.get("districts", []):
+        yield "district", f"{zone['level']}:{zone['code']}", zone["code"]
 
 
 def matrix(catalogue, reports, platform):

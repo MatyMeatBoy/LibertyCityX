@@ -57,6 +57,8 @@ def summarize(rows, cap, refresh_hz, fast_speed):
         speed = math.hypot(float(frame["vehicle_vx"]), float(frame["vehicle_vy"]))
         labels = [("all", "gameplay"), ("level", frame["level"]), ("zone", frame["zone"]),
                   ("weather", weather), ("level_weather", f"{frame['level']}:{weather}")]
+        if frame.get("district"):
+            labels.append(("district", f"{frame['level']}:{frame['district']}"))
         labels.append(("time", "day" if 360 <= int(frame["clock_minutes"]) < 1200 else "night"))
         if int(frame["vehicle"]) >= 0:
             labels.append(("vehicle", frame["vehicle"]))
