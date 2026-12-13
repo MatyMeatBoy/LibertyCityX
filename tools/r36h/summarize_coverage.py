@@ -91,6 +91,8 @@ def summarize(rows, cap, refresh_hz, fast_speed):
         stats = {
             "intervals": len(samples),
             "max_ms": max(samples) / 1_000_000,
+            "over_refresh_period": sum(sample > budget for sample in samples),
+            "over_one_and_half_refresh_periods": sum(sample > budget * 1.5 for sample in samples),
             "over_two_refresh_periods": sum(sample > budget * 2 for sample in samples),
         }
         if len(samples) >= 100:
@@ -101,6 +103,7 @@ def summarize(rows, cap, refresh_hz, fast_speed):
     return {
         "configured_cap": cap,
         "refresh_hz": refresh_hz,
+        "refresh_period_ms": budget / 1_000_000,
         "fast_speed_engine_units": fast_speed,
         "effect_window_ms": EFFECT_WINDOW_NS // 1_000_000,
         "groups": groups,
