@@ -491,6 +491,7 @@ VkResult UploadNativeRasters(VkPhysicalDevice physical, VkDevice device, VkComma
             continue;
 
         TextureSource source;
+        source.createSampler = false;
         source.extent = {uint32_t(data.mips[0].width), uint32_t(data.mips[0].height)};
         for (const auto &mip : data.mips) {
             if (!mip.written)

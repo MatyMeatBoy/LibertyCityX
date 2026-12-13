@@ -285,9 +285,11 @@ VkResult Texture::Upload(VkPhysicalDevice physical, VkDevice target, VkCommandBu
     result = vkCreateImageView(target, &imageView, nullptr, &fresh.view);
     if (result != VK_SUCCESS)
         return result;
-    result = CreateTextureSampler(target, source.filterAddressing, count, &fresh.sampler);
-    if (result != VK_SUCCESS)
-        return result;
+    if (source.createSampler) {
+        result = CreateTextureSampler(target, source.filterAddressing, count, &fresh.sampler);
+        if (result != VK_SUCCESS)
+            return result;
+    }
     if (times)
         finishPhase(times->imageSetupNs);
 

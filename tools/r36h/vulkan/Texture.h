@@ -25,6 +25,7 @@ struct TextureSource {
     uint32_t filterAddressing = 0x1102;
     bool bottomUp = false;
     bool generateMipmaps = false;
+    bool createSampler = true;   // Leave false when the caller supplies a shared sampler.
 };
 
 VkResult CreateTextureSampler(VkDevice device, uint32_t filterAddressing,
