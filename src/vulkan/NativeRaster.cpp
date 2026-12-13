@@ -42,6 +42,8 @@ struct RasterData
 };
 
 std::unordered_map<Raster *, RasterData> rasters;
+// Dirty rasters with initialized base levels are eligible for upload when unlocked.
+size_t dirtyRasterCount = 0;
 struct FrameRasters
 {
     std::vector<std::unique_ptr<TextureStaging>> staging;
@@ -200,6 +202,8 @@ void *DestroyRaster(void *object, rw::int32, rw::int32)
 {
     const auto found = rasters.find(static_cast<Raster *>(object));
     if (found != rasters.end()) {
+        if (found->second.dirty)
+            --dirtyRasterCount;
         // The last graphics submission (or the one being recorded) covers
         // every earlier use on this queue.
         if (found->second.gpu)
@@ -289,7 +293,10 @@ void UnlockRaster(Raster *raster, rw::int32 level)
     if (raster->privateFlags & Raster::PRIVATELOCK_WRITE) {
         auto &mip = data.mips[level];
         mip.written = true;
-        data.dirty = true;
+        if (!data.dirty && data.mips.front().written) {
+            data.dirty = true;
+            ++dirtyRasterCount;
+        }
         if (level == 0) {
             data.alpha = false;
             for (size_t alpha = 3; alpha < mip.pixels.size() && !data.alpha; alpha += 4)
@@ -476,9 +483,11 @@ VkResult UploadNativeRasters(VkPhysicalDevice physical, VkDevice device, VkComma
     }
     RasterTimer measure(trace.pending.uploadNs);
     samplerDevice = device;
+    if (!dirtyRasterCount)
+        return VK_SUCCESS;
     for (auto &entry : rasters) {
         auto &data = entry.second;
-        if (!data.dirty || data.locked >= 0 || data.mips.empty() || !data.mips[0].written)
+        if (!data.dirty || data.locked >= 0)
             continue;
 
         TextureSource source;
@@ -517,6 +526,8 @@ VkResult UploadNativeRasters(VkPhysicalDevice physical, VkDevice device, VkComma
         data.gpuAlpha = data.alpha;
         data.dirty = false;
         frame.staging.push_back(std::move(upload));
+        if (--dirtyRasterCount == 0)
+            break;
     }
     return VK_SUCCESS;
 }
@@ -633,10 +644,12 @@ void ReleaseNativeRasters()
     }
     rasterFrames.clear();
     currentRasterFrame = 0;
+    dirtyRasterCount = 0;
     for (auto &entry : rasters) {
         entry.second.gpu.reset();
         entry.second.camera.reset();
-        entry.second.dirty = !entry.second.mips.empty();
+        entry.second.dirty = !entry.second.mips.empty() && entry.second.mips.front().written;
+        dirtyRasterCount += entry.second.dirty;
     }
     for (const auto &sample : samplers)
         vkDestroySampler(samplerDevice, sample.second, nullptr);
