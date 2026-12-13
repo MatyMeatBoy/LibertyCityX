@@ -60,9 +60,13 @@ def summarize(rows, cap, refresh_hz, fast_speed):
         labels.append(("time", "day" if 360 <= int(frame["clock_minutes"]) < 1200 else "night"))
         if int(frame["vehicle"]) >= 0:
             labels.append(("vehicle", frame["vehicle"]))
+        if int(frame.get("driven_vehicle", -1)) >= 0:
+            labels.append(("vehicle_driven", frame["driven_vehicle"]))
             if speed >= fast_speed:
-                labels += [("fast_vehicle", frame["vehicle"]),
+                labels += [("fast_vehicle", frame["driven_vehicle"]),
                            ("fast_level_weather", f"{frame['level']}:{weather}")]
+        if int(frame.get("remote_vehicle", -1)) >= 0:
+            labels.append(("remote_vehicle", frame["remote_vehicle"]))
         if int(frame["weapon"]) >= 0:
             labels.append(("weapon_equipped", frame["weapon"]))
         for bit in types(int(frame.get("stock_vehicle_render_mask", 0))):

@@ -360,7 +360,7 @@ CWeapon::FireFromCar(CAutomobile *shooter, bool left)
 	{
 #ifdef __linux__
 		if (FrameProbe::IsCoverageEnabled() && shooter == FindPlayerVehicle())
-			FrameProbe::RecordPlayerWeapon(m_eWeaponType);
+			FrameProbe::RecordPlayerWeapon(WEAPONTYPE_UZI_DRIVEBY);
 #endif
 		DMAudio.PlayOneShot(shooter->m_audioEntityId, SOUND_WEAPON_SHOT_FIRED, 0.0f);
 

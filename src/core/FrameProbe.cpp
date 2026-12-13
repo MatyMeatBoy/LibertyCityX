@@ -15,6 +15,7 @@
 #include "Timer.h"
 #include "Vehicle.h"
 #include "Weather.h"
+#include "World.h"
 #include "Zones.h"
 #include "skeleton.h"
 
@@ -58,6 +59,7 @@ struct Sample {
 	float weatherBlend, rain, fog;
 	uint32 weaponUseMask, explosionMask, explosionCount;
 	uint64 renderedVehicles;
+	int drivenVehicle, remoteVehicle;
 };
 
 struct Trace {
@@ -102,7 +104,7 @@ struct Trace {
 				"collision_early_rollbacks,collision_blocker_type,collision_blocker_model,"
 				"stream_request_ns,stream_evict_ns,stream_load_ns");
 		if (coverage)
-			fputs(",zone,level,clock_minutes,weather_from,weather_to,weather_blend,rain,fog,weapon,weapon_use_mask,explosion_mask,explosion_count,stock_vehicle_render_mask", file);
+			fputs(",zone,level,clock_minutes,weather_from,weather_to,weather_blend,rain,fog,weapon,weapon_use_mask,explosion_mask,explosion_count,stock_vehicle_render_mask,driven_vehicle,remote_vehicle", file);
 		fputc('\n', file);
 		for (const Sample &s : samples) {
 			fprintf(file, "%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64
@@ -123,10 +125,11 @@ struct Trace {
 					s.collisionBlockerType, s.collisionBlockerModel,
 					uint64_t(s.streamRequest), uint64_t(s.streamEvict), uint64_t(s.streamLoad));
 			if (coverage)
-				fprintf(file, ",%d,%d,%d,%d,%d,%.5f,%.5f,%.5f,%d,%u,%u,%u,%" PRIu64,
+				fprintf(file, ",%d,%d,%d,%d,%d,%.5f,%.5f,%.5f,%d,%u,%u,%u,%" PRIu64 ",%d,%d",
 					s.zone, s.level, s.clockMinutes, s.weatherFrom, s.weatherTo,
 					s.weatherBlend, s.rain, s.fog, s.weapon, s.weaponUseMask,
-					s.explosionMask, s.explosionCount, uint64_t(s.renderedVehicles));
+					s.explosionMask, s.explosionCount, uint64_t(s.renderedVehicles),
+					s.drivenVehicle, s.remoteVehicle);
 			fputc('\n', file);
 		}
 		fprintf(file, "# samples=%zu rejected=%zu cap=%d\n", samples.size(), rejected, RsGlobal.maxFPS);
@@ -336,7 +339,7 @@ FrameProbe::~FrameProbe()
 	s.camera = TheCamera.GetPosition();
 	if (trace.coverage) {
 		s.zone = player ? int(CTheZones::GetIndexForZonePointer(CTheZones::FindSmallestZonePosition(&s.player))) : -1;
-		s.level = CGame::currLevel;
+		s.level = player ? CTheZones::GetLevelFromPosition(&s.player) : CGame::currLevel;
 		s.clockMinutes = CClock::GetHours() * 60 + CClock::GetMinutes();
 		s.weatherFrom = CWeather::OldWeatherType;
 		s.weatherTo = CWeather::NewWeatherType;
@@ -350,6 +353,9 @@ FrameProbe::~FrameProbe()
 		trace.pendingExplosionMask = 0;
 		trace.pendingExplosionCount = 0;
 		s.renderedVehicles = renderedVehicles;
+		s.drivenVehicle = vehicle && vehicle->pDriver == ped ? s.vehicle : -1;
+		const CVehicle *remote = ped ? CWorld::Players[CWorld::PlayerInFocus].m_pRemoteVehicle : nil;
+		s.remoteVehicle = remote ? remote->GetModelIndex() : -1;
 	}
 	trace.samples.push_back(s);
 }
