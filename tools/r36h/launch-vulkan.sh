@@ -39,6 +39,7 @@ read -r -a elevated <<< "${ESUDO:-}"
 
 mapper_pid=
 game_pid=
+panel_dir=
 panel_state=
 cleanup() {
     local status=$?
@@ -58,12 +59,16 @@ cleanup() {
             if ! "${elevated[@]}" "$drm" restore "$panel_state"; then
                 printf 'Could not restore panel mode. Saved state at %s\n' "$panel_state" >&2
                 panel_state=
+                panel_dir=
                 status=1
             fi
         fi
     fi
     if [[ -n "$panel_state" ]]; then
         rm -f -- "$panel_state"
+    fi
+    if [[ -n "$panel_dir" ]]; then
+        rmdir -- "$panel_dir"
     fi
     if declare -F pm_finish >/dev/null; then
         pm_finish
@@ -110,7 +115,8 @@ if [[ ! -r "$game_dir/models/gta3.img" || ! -r "$game_dir/data/gta3.dat" ]]; the
 fi
 
 if [[ -x "$drm" ]]; then
-    panel_state=$(mktemp "${TMPDIR:-/tmp}/gta3-panel.XXXXXX") || exit 1
+    panel_dir=$(mktemp -d "${TMPDIR:-/tmp}/gta3-panel.XXXXXX") || exit 1
+    panel_state=$panel_dir/estado
     "${elevated[@]}" "$drm" set 59.935683 "$panel_state" || [[ -s "$panel_state" ]] || exit 1
 fi
 
