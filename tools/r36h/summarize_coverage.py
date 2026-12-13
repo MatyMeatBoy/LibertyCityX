@@ -31,7 +31,7 @@ def name_weather(index):
     return WEATHER[index] if 0 <= index < len(WEATHER) else str(index)
 
 
-def summarize(rows, cap, refresh_hz, fast_speed):
+def summarize(rows, cap, refresh_hz, fast_speed, level=None):
     fields = {"zone", "level", "clock_minutes", "weather_from", "weather_to", "rain", "fog",
               "weapon", "weapon_use_mask", "explosion_mask", "explosion_count"}
     if not rows or not fields <= rows[0].keys():
@@ -42,7 +42,9 @@ def summarize(rows, cap, refresh_hz, fast_speed):
     explosions = {}
     weapons = {}
     for previous, frame in zip(rows, rows[1:]):
-        if not (gameplay(previous) and gameplay(frame)):
+        if not (gameplay(previous) and gameplay(frame)) or (
+            level is not None and (int(previous["level"]) != level or int(frame["level"]) != level)
+        ):
             explosions.clear()
             weapons.clear()
             continue
@@ -104,6 +106,7 @@ def summarize(rows, cap, refresh_hz, fast_speed):
         "configured_cap": cap,
         "refresh_hz": refresh_hz,
         "refresh_period_ms": budget / 1_000_000,
+        "level_filter": level,
         "fast_speed_engine_units": fast_speed,
         "effect_window_ms": EFFECT_WINDOW_NS // 1_000_000,
         "groups": groups,
@@ -123,6 +126,7 @@ def main():
     parser.add_argument("trace", type=Path)
     parser.add_argument("--refresh-hz", type=float, required=True)
     parser.add_argument("--fast-speed", type=float, default=0.45)
+    parser.add_argument("--level", type=int, choices=(1, 2, 3))
     args = parser.parse_args()
     if not math.isfinite(args.refresh_hz) or args.refresh_hz <= 0:
         parser.error("refresh must be a finite positive frequency")
@@ -130,7 +134,7 @@ def main():
         parser.error("fast speed must be finite and positive")
     try:
         rows, cap = read_trace(args.trace)
-        print(json.dumps(summarize(rows, cap, args.refresh_hz, args.fast_speed), indent=2))
+        print(json.dumps(summarize(rows, cap, args.refresh_hz, args.fast_speed, args.level), indent=2))
     except (KeyError, OSError, ValueError) as exc:
         parser.error(str(exc))
 
