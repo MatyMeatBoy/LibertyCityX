@@ -13,6 +13,7 @@ MAIN = re.compile(r"\bvoid\s+main\s*\(\s*(?:void)?\s*\)")
 VARIANTS = {
     "im2d": ("im2d.vert", "simple.frag", ()),
     "im3d": ("im3d.vert", "simple.frag", ()),
+    "im3d-no-alpha-test": ("im3d.vert", "simple.frag", ("NO_ALPHATEST",)),
     "default": ("default.vert", "simple.frag", ("DIRECTIONALS",)),
     "default-no-alpha-test": ("default.vert", "simple.frag", ("DIRECTIONALS", "NO_ALPHATEST")),
     "default-local-lights": ("default.vert", "simple.frag", ("DIRECTIONALS", "POINTLIGHTS", "SPOTLIGHTS")),
@@ -40,6 +41,9 @@ GAME_VARIANTS = {
     "gta3-rim": ("neoRim.vert", "simple.frag", ("DIRECTIONALS",)),
     "gta3-rim-skin": ("neoRimSkin.vert", "simple.frag", ("DIRECTIONALS",)),
 }
+for material in ("gta3-world", "gta3-vehicle", "gta3-gloss", "gta3-rim", "gta3-rim-skin"):
+    vertex, fragment, defines = GAME_VARIANTS[material]
+    GAME_VARIANTS[material + "-no-alpha-test"] = (vertex, fragment, (*defines, "NO_ALPHATEST"))
 
 
 def prepare(vertex, fragment, defines, point_size=False, immediate_alpha=False):
@@ -120,7 +124,7 @@ def main():
         vertex = (args.shader_dir / "header.vert").read_text() + "\n" + (source_dir / vs).read_text()
         fragment = (args.shader_dir / "header.frag").read_text() + "\n" + (source_dir / fs).read_text()
         immediate_alpha = name in ("im2d", "gta3-color-filter", "gta3-contrast")
-        stages = prepare(vertex, fragment, defines, point_size=name in ("im2d", "im3d"),
+        stages = prepare(vertex, fragment, defines, point_size=name == "im2d" or name.startswith("im3d"),
                          immediate_alpha=immediate_alpha)
         for stage, source in zip(("vert", "frag"), stages):
             translated = args.output_dir / f"{name}.{stage}"

@@ -33,8 +33,13 @@ constexpr uint32_t SkinDrawCapacity = 1024;
 constexpr VkDeviceSize MeshCapacity = 32 * 1024 * 1024;
 enum Shader {
     Default, LocalLights, Vehicle, Skin, SkinLocalLights, LightmappedWorld, Rim, RimSkin, Gloss, Immediate3D,
-    Environment, EnvironmentLocalLights, ShaderCount
+    Environment, EnvironmentLocalLights, BaseShaderCount, ShaderCount = BaseShaderCount * 2
 };
+
+Shader ShaderForAlphaTest(Shader shader, WorldAlphaTest test)
+{
+    return test == WorldAlphaTest::Always ? Shader(shader + BaseShaderCount) : shader;
+}
 
 struct MeshDraw {
     VkDeviceSize vertexOffset;
@@ -267,10 +272,12 @@ bool NativeWorld::Open()
     static constexpr const char *names[] = {"default", "default-local-lights", "gta3-vehicle", "skin",
                                             "skin-local-lights", "gta3-world", "gta3-rim", "gta3-rim-skin",
                                             "gta3-gloss", "im3d", "material-envmap", "material-envmap-local-lights"};
+    static_assert(std::size(names) == BaseShaderCount);
     for (size_t i = 0; i < ShaderCount; ++i) {
-        shaders[i][0] = LoadModule(device, root + "/" + names[i] + ".vert.spv");
-        shaders[i][1] = LoadModule(device, root + "/" + names[i] + ".frag.spv");
-        if ((!shaders[i][0] || !shaders[i][1]) && i < Environment)
+        const auto stem = root + "/" + names[i % BaseShaderCount] + (i < BaseShaderCount ? "" : "-no-alpha-test");
+        shaders[i][0] = LoadModule(device, stem + ".vert.spv");
+        shaders[i][1] = LoadModule(device, stem + ".frag.spv");
+        if (!shaders[i][0] || !shaders[i][1])
             return false;
     }
     VkBufferCreateInfo bufferInfo{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
@@ -572,8 +579,9 @@ VkPipeline NativeWorld::Pipeline(Shader shader, const WorldPipelineState &state)
     if (existing != pipelines.end())
         return existing->second;
     VkPipeline pipeline{};
-    const auto input = shader == Immediate3D ? Immediate3DInput() :
-        WorldVertexInput(shader == Skin || shader == SkinLocalLights || shader == RimSkin);
+    const auto base = Shader(shader % BaseShaderCount);
+    const auto input = base == Immediate3D ? Immediate3DInput() :
+        WorldVertexInput(base == Skin || base == SkinLocalLights || base == RimSkin);
     if (CreateWorldPipeline(panel.Device(), cache, layout, shaders[shader][0], shaders[shader][1],
                             input, state, &pipeline) != VK_SUCCESS)
         return VK_NULL_HANDLE;
@@ -619,10 +627,9 @@ bool NativeWorld::DrawImmediate(rw::Camera &camera, const std::array<float, 16> 
     state.destination = Blend(rw::GetRenderState(rw::DESTBLEND), state.destination);
     // The GLES immediate path calls glDrawArrays/Elements directly without
     // splitting the primitive into the mesh path's GS alpha passes.
-    data.alpha = WorldAlphaRange(state.blend ? AlphaTest(rw::GetRenderState(rw::ALPHATESTFUNC)) :
-                                              WorldAlphaTest::Always,
-                                 rw::GetRenderState(rw::ALPHATESTREF) / 255.0f);
-    const auto pipeline = Pipeline(Immediate3D, state);
+    const auto alphaTest = state.blend ? AlphaTest(rw::GetRenderState(rw::ALPHATESTFUNC)) : WorldAlphaTest::Always;
+    data.alpha = WorldAlphaRange(alphaTest, rw::GetRenderState(rw::ALPHATESTREF) / 255.0f);
+    const auto pipeline = Pipeline(ShaderForAlphaTest(Immediate3D, alphaTest), state);
     uint32_t offset{};
     if (!pipeline || !uniforms.Append(data, offset))
         return false;
@@ -824,7 +831,7 @@ void NativeWorld::Draw(rw::Atomic &atomic)
             const auto &pass = passes[i];
             common.alpha = WorldAlphaRange(pass.test, pass.reference);
             state.depthWrite = pass.depthWrite;
-            const auto pipeline = Pipeline(meshShader, state);
+            const auto pipeline = Pipeline(ShaderForAlphaTest(meshShader, pass.test), state);
             uint32_t offset{};
             if (!pipeline)
                 continue;
@@ -863,7 +870,7 @@ void NativeWorld::Draw(rw::Atomic &atomic)
         state.blend = true;
         state.source = VK_BLEND_FACTOR_ONE;
         state.destination = VK_BLEND_FACTOR_ONE;
-        const auto pipeline = Pipeline(Gloss, state);
+        const auto pipeline = Pipeline(ShaderForAlphaTest(Gloss, WorldAlphaTest::Always), state);
         if (!pipeline)
             return;
         GlossUniforms glossData;
