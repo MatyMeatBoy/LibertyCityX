@@ -81,6 +81,9 @@ Una ruta de entrada SDL sobre el juego real en PC accionó sucesivamente Colt45,
 
 El ensayo a pasos fijos reprodujo un bloqueo tras el primer disparo con M16 y AK-47 a 60. La resta del paso de animación podía redondear por encima del marcador de disparo coincidente con el inicio del bucle. Se ajustó la comparación sólo para ese caso, en la animación principal de armas de impacto instantáneo y con límite superior a 30. En nueve segundos de prueba fija, M16 pasó de 1 a 120 disparos y AK-47 de 1 a 60. Las trazas de M16 a 30 y Uzi a 60 quedaron idénticas. Se descartó alterar la longitud del bucle de M16, porque igualaba los ensayos a pasos fijos pero reducía los disparos en la ruta real de PC con cadencia variable. La regularidad de la animación y el audio de disparos aún requieren verificación física.
 
+En la reproducción Vulkan de Portland con controles SDL y límite de 60, la ventana de 6,5 segundos del M16 registró 84 disparos con el control y 90 con la corrección. Las tasas efectivas fueron 42,61 y 42,27 FPS. El p95 de los intervalos de presentación fue 26,09 y 25,81 ms y el p99 fue 29,42 y 30,13 ms. Esta pasada cubre el marcador de disparo en el juego completo bajo cadencia variable. El diagnóstico ARM64 con la misma sonda SDL también presentó 90 cuadros en QEMU en una prueba de arranque Vulkan.
+
+
 
 
 
