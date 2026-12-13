@@ -73,6 +73,9 @@ En un perfil aislado de la R36H con la revisión de prueba cf72658e se registrar
 
 Una prueba aislada de proyectiles en PC ejecutó las actualizaciones de explosiones y proyectiles antes de avanzar la física, como en el juego. Incluyó siete casos a 30, 38 y 60 pasos por segundo y añadió un choque de cohete cerca del vencimiento de la mecha. Un prototipo corrigió la explosión por tiempo en vuelo libre a 60. Pasó de 17 ms antes de la referencia de 30 a coincidir con ella, y de 1,04037 unidades de diferencia en la posición a 0,00056. La traza completa a 30 coincidió byte a byte. A 38, el error espacial bajó a 0,00823 unidades y el evento quedó 14 ms tarde. Los choques de cohete conservaron las diferencias entre tasas. El prototipo sigue en el banco de pruebas.
 
+La prueba ampliada a diez casos incorporó impactos de cohete diagonales, rasantes y a corta distancia. En el choque frontal, la posición de la explosión coincidió con la posición previa más el desplazamiento de rebote del paso físico, con un error inferior a 0,00001 unidades en las tres tasas. Proyectar ese rebote sobre el paso de referencia de 30 redujo a 60 el error frontal de 0,781 a 0,006 unidades y el error del choque cercano a la mecha de 1,822 a 0,021. El caso rasante empeoró de 2,828 a 3,637 y el reloj de detección del choque quedó igual. Se conservó la lógica de impacto actual.
+
+
 
 `python3 tools/r36h/coverage_matrix.py inventario.json informe1.json informe2.json --platform R36H` cruza el catálogo de vehículos y explosiones con los informes de un solo equipo. Conserva cada medición por separado y deja vacías las pruebas pendientes. Los vehículos manejables requieren una observación del jugador como conductor, el RC requiere control remoto y los vehículos de guion requieren un envío al renderizador. La matriz exige recorridos rápidos bajo cada clima en cada isla.
 
