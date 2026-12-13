@@ -9,6 +9,7 @@
 #include "Timer.h"
 #include "Ped.h"
 #include "Fire.h"
+#include "skeleton.h"
 
 CShotInfo gaShotInfo[NUMSHOTINFOS];
 float CShotInfo::ms_afRandTable[20];
@@ -101,6 +102,15 @@ CShotInfo::Update()
 	if (shotInfoInUse == 0)
 		return;
 #endif
+	uint32 fireFrame = CTimer::GetFrameCounter();
+	uint32 fireTicks = 1;
+#ifdef FIX_BUGS
+	if (RsGlobal.maxFPS > 30) {
+		// Keep vehicle checks and expiry on the original 30 Hz clock.
+		fireFrame = CTimer::GetLogicalFrameCounter();
+		fireTicks = CTimer::GetLogicalFramesPassed();
+	}
+#endif
 	for (int slot = 0; slot < ARRAY_SIZE(gaShotInfo); slot++) {
 		CShotInfo &shot = gaShotInfo[slot];
 		if (shot.m_sourceEntity && shot.m_sourceEntity->IsPed() && !((CPed*)shot.m_sourceEntity)->IsPointerValid())
@@ -110,7 +120,7 @@ CShotInfo::Update()
 			continue;
 
 		CWeaponInfo *weaponInfo = CWeaponInfo::GetWeaponInfo(shot.m_weapon);
-		if (CTimer::GetTimeInMilliseconds() > shot.m_timeout) {
+		if (CTimer::GetTimeInMilliseconds() > shot.m_timeout && fireTicks != 0) {
 #ifdef SQUEEZE_PERFORMANCE
 			shotInfoInUse--;
 #endif
@@ -143,7 +153,7 @@ CShotInfo::Update()
 				}
 			}
 		}
-		if (!((CTimer::GetFrameCounter() + slot) & 3))
+		if (((fireFrame + slot) & 3) < fireTicks)
 			CWorld::SetCarsOnFire(shot.m_startPos.x, shot.m_startPos.y, shot.m_startPos.z, 4.0f, shot.m_sourceEntity);
 	}
 }

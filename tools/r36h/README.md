@@ -75,6 +75,11 @@ Una prueba aislada de proyectiles en PC ejecutó las actualizaciones de explosio
 
 La prueba ampliada a diez casos incorporó impactos de cohete diagonales, rasantes y a corta distancia. En el choque frontal, la posición de la explosión coincidió con la posición previa más el desplazamiento de rebote del paso físico, con un error inferior a 0,00001 unidades en las tres tasas. Proyectar ese rebote sobre el paso de referencia de 30 redujo a 60 el error frontal de 0,781 a 0,006 unidades y el error del choque cercano a la mecha de 1,822 a 0,021. El caso rasante empeoró de 2,828 a 3,637 y el reloj de detección del choque quedó igual. Se conservó la lógica de impacto actual.
 
+En el lanzallamas, las consultas de incendio de vehículos y el vencimiento de cada emisión usan ticks lógicos de 30 Hz al seleccionar un límite superior a 30. Un ensayo con cuatro emisiones registró 31 consultas a 30, 39 a 38 y 61 a 60 con el código anterior. Con el cambio registró 31 en las tres tasas. Los tiempos y ranuras de las consultas fueron idénticos a 30 y 60. A 38, la detección se procesó en el siguiente cuadro disponible con un retraso de hasta 24 ms en este caso. El ensayo verifica la cadencia de las consultas, no el daño resultante sobre vehículos en movimiento.
+
+Una ruta de entrada SDL sobre el juego real en PC accionó sucesivamente Colt45, Uzi, escopeta, AK-47 y M16 durante 6,5 segundos de juego por arma. Con límites de 30 y 60 se detectaron 23/22, 50/46, 5/6, 53/54 y 108/85 disparos. El recorrido con límite de 60 no sostuvo esa frecuencia de presentación. Esta comparación local deja abierta la atribución entre cadencia efectiva y animación de disparo. La diferencia de M16 requiere pruebas a pasos controlados.
+
+
 
 
 `python3 tools/r36h/coverage_matrix.py inventario.json informe1.json informe2.json --platform R36H` cruza el catálogo de vehículos y explosiones con los informes de un solo equipo. Conserva cada medición por separado y deja vacías las pruebas pendientes. Los vehículos manejables requieren una observación del jugador como conductor, el RC requiere control remoto y los vehículos de guion requieren un envío al renderizador. La matriz exige recorridos rápidos bajo cada clima en cada isla.
