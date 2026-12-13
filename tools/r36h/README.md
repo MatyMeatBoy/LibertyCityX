@@ -59,6 +59,16 @@ En las pruebas de Portland, `RE3_PORTLAND_WEATHER` permite seleccionar `sunny`, 
 
 La matriz incluye Portland, Staunton Island y Shoreside Vale, 31 distritos y zonas de navegación por código del mapa, recorridos rápidos y cruces de isla, los cuatro climas y sus transiciones, 61 modelos de vehículo de los datos base, 13 entradas del inventario de armas, armas especiales y diez tipos de explosión. El tren, los aviones del tráfico y otros vehículos de guion requieren recorridos que confirmen que entraron al render. Las pruebas locales ya confirmaron los cuatro climas, el uso de pistola, la explosión de coche y el registro de un Kuruma. Esas comprobaciones verifican la captura y dejan abierta la medición física de la matriz.
 
+La R36H completó los doce tramos rectos con el Kuruma a 640 × 480 y 59,936 Hz. Cada celda muestra retornos de presentación por segundo, p95 y p99 en milisegundos, durante seis segundos desde el primer acelerón. Todos registraron aceleración y freno, cero errores de presentación y cero interrupciones confirmadas de cola de OpenAL. El modo del panel se restauró al terminar cada pasada. Cada ruta empieza dentro de su isla.
+
+| Isla | Sol | Nublado | Lluvia | Niebla |
+| --- | --- | --- | --- | --- |
+| Portland | 57,31 / 20,81 / 35,24 | 57,87 / 19,12 / 35,02 | 38,52 / 35,18 / 39,67 | 59,37 / 17,88 / 28,65 |
+| Staunton Island | 52,31 / 27,46 / 34,90 | 51,37 / 28,03 / 36,78 | 37,92 / 35,66 / 39,50 | 58,22 / 20,07 / 33,05 |
+| Shoreside Vale | 54,41 / 25,26 / 29,50 | 50,83 / 25,68 / 28,53 | 39,76 / 34,17 / 37,07 | 59,63 / 17,86 / 20,98 |
+
+La GPU con lluvia registró p95 de 29,86 ms en Portland, 31,91 ms en Staunton y 29,73 ms en Shoreside. En Portland nublado quedó en 12,80 ms. Las pasadas no validan el audio audible, el mando físico, los cruces de isla ni la equivalencia de colisiones a 60.
+
 `python3 tools/r36h/coverage_matrix.py inventario.json informe1.json informe2.json --platform R36H` cruza el catálogo de vehículos y explosiones con los informes de un solo equipo. Conserva cada medición por separado y deja vacías las pruebas pendientes. Los vehículos manejables requieren una observación del jugador como conductor, el RC requiere control remoto y los vehículos de guion requieren un envío al renderizador. La matriz exige recorridos rápidos bajo cada clima en cada isla.
 
 La edición final de R36H/R36S debe arrancar desde Ports con Vulkan activo. Mantener el ejecutable GLES de referencia para las comparaciones locales. La prueba `--vulkan-device-probe` comprueba el arranque y la presentación a través de `rw::Device`. Para validar el juego completo, arrancar sin esa opción y comprobar la API efectiva en el registro.
@@ -66,6 +76,8 @@ La edición final de R36H/R36S debe arrancar desde Ports con Vulkan activo. Mant
 En la prueba visual de Portland en PC, las coronas de farola y luces traseras recuperaron su mezcla aditiva y dejaron de dibujar rectángulos negros. También quedó visible la escena fuera del borde circular del radar, al conservar el color del destino mientras la máscara escribe profundidad. Se comprobó en dos capturas de una pasada Vulkan real que cerró normalmente. La paridad del resto de las escenas y efectos sigue pendiente en Mali.
 
 `launch-vulkan.sh` se prepara como `Grand Theft Auto 3.sh` en Ports, con `re3` y los shaders en `ports/gta3` y los datos en `ports-datos/gta3`. El arranque nativo selecciona el límite de 60; para medir la comparación con trazas se puede seleccionar `RE3_TEST_CAP=30`. En equipos con `drm-refresh`, el lanzador guarda y restaura el modo incluso si falla el proceso del juego. La ruta de arranque desde Ports y la restauración deben verificarse en la consola antes de distribuirla.
+
+El Gestor de mods carga carpetas de datos sueltos a partir de `modloader/<nombre>` dentro de los datos del juego. Respeta la selección en el siguiente arranque. Cada combinación activa tiene su propio `re3.ini` y carpeta de partidas. El juego abre una vista temporal de los datos, con las cachés modificables copiadas a esa vista. El gestor acepta los archivos IMG cuando incluyen su DIR correspondiente. Los complementos nativos de Windows requieren su entorno original. Para la entrada de Ports, instalar `launch-mod-manager.sh` como `GTA III - Gestor de mods.sh` y `mod_manager.py` y `mod_manager.gptk` junto al motor.
 
 | Área | Comprobación en el ejecutable de juego |
 | --- | --- |
