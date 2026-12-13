@@ -195,6 +195,9 @@ Los dos builds producen `src/re3` en sus respectivos directorios de salida. La v
 
 `RE3_ARM64_PGO=generate` produce un binario instrumentado. Guardar el perfil con `LLVM_PROFILE_FILE` fuera del perfil temporal de juego y combinar los registros de ejecución con `llvm-profdata-20 merge`. Para compilar con ese perfil, pasar la ruta `.profdata` en `RE3_ARM64_PGO`. El arranque emulado confirmó que la instrumentación escribe un perfil IR válido. El perfil para comparar rendimiento se debe recoger en recorridos representativos de la consola.
 
+En Portland se recogió un perfil IR sobre la R36H con Vulkan y se comparó la misma revisión ARM64 `46e990e8` con ThinLTO solo y con ThinLTO más PGO. En sol se midieron 56,86 y 58,29 FPS, con p95 de 21,60 y 18,97 ms. Los recorridos tuvieron distinta distancia y daño, de modo que la diferencia no se atribuye sólo a PGO. Con lluvia recorrieron 132,61 y 131,27 unidades, con 37,93 y 38,21 FPS, p95 de 35,07 y 34,42 ms, y p99 de 41,80 y 38,99 ms. Se necesita repetir en rutas equivalentes antes de adoptar el perfil.
+
+
 La opción de una muestra del juego significa MSAA desactivado. SDL2 solicita cero muestras y cero búferes de MSAA para ese caso. Así se corrigió el fallo al elegir una configuración EGL en la prueba de arranque. GLFW conserva la ruta de teclado X11 cuando su biblioteca la proporciona. Las variantes se prueban con el cargador ARM64 de Focal bajo QEMU y Xvfb. Esta comprobación cubre el arranque, 18 swaps y salida, con audio nulo. La carga, la cadencia, el mando y el audio del dispositivo deben medirse en la R36H.
 
 ## Recorrido de conducción
