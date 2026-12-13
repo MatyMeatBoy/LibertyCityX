@@ -28,10 +28,37 @@ RwRGBA colUpdate = { 0, 0, 0, 0 };
 
 int AudioHandle = AEHANDLE_NONE;
 
+#ifdef FIX_BUGS
+namespace {
+uint32 lastExplosionFlashFrame;
+float explosionFlashPhase;
+bool explosionFlashPhaseValid;
+
+// Point lights are rebuilt for each frame, so consecutive bright samples keep the light registered.
+bool ExplosionFlashIsBright()
+{
+	const uint32 frame = CTimer::GetFrameCounter();
+	if(!explosionFlashPhaseValid || frame - lastExplosionFlashFrame > 1){
+		explosionFlashPhase = float(frame & 1);
+		explosionFlashPhaseValid = true;
+	}else if(frame != lastExplosionFlashFrame){
+		explosionFlashPhase += CTimer::GetTimeStepFix();
+		if(explosionFlashPhase >= 2.0f)
+			explosionFlashPhase = fmodf(explosionFlashPhase, 2.0f);
+	}
+	lastExplosionFlashFrame = frame;
+	return explosionFlashPhase >= 1.0f;
+}
+}
+#endif
+
 void
 CExplosion::Initialise()
 {
 	debug("Initialising CExplosion...\n");
+#ifdef FIX_BUGS
+	explosionFlashPhaseValid = false;
+#endif
 	for (int i = 0; i < ARRAY_SIZE(gaExplosion); i++) {
 		gaExplosion[i].m_ExplosionType = EXPLOSION_GRENADE;
 		gaExplosion[i].m_vecPosition = CVector(0.0f, 0.0f, 0.0f);
@@ -319,6 +346,11 @@ void
 CExplosion::Update()
 {
 	RwRGBA color = colUpdate;
+#ifdef FIX_BUGS
+	const bool brightFlash = ExplosionFlashIsBright();
+#else
+	const bool brightFlash = (CTimer::GetFrameCounter() & 1) != 0;
+#endif
 	for (int i = 0; i < ARRAY_SIZE(gaExplosion); i++) {
 		CExplosion &explosion = gaExplosion[i];
 		if (explosion.m_nIteration == 0) continue;
@@ -339,7 +371,7 @@ CExplosion::Update()
 			case EXPLOSION_HELI:
 			case EXPLOSION_MINE:
 			case EXPLOSION_BARREL:
-				if (CTimer::GetFrameCounter() & 1) {
+				if (brightFlash) {
 					CPointLights::AddLight(CPointLights::LIGHT_POINT, explosion.m_vecPosition, CVector(0.0f, 0.0f, 0.0f), 20.0f, 1.0f, 1.0f, 0.5f, CPointLights::FOG_NONE, true);
 					CCoronas::RegisterCorona((uintptr)&explosion, 255, 255, 200, 255, explosion.m_vecPosition, 8.0f, 120.0f, gpCoronaTexture[0], CCoronas::TYPE_NORMAL, CCoronas::REFLECTION_ON, CCoronas::LOSCHECK_OFF, CCoronas::STREAK_OFF, 0.0f);
 				} else
@@ -399,7 +431,7 @@ CExplosion::Update()
 							}
 						}
 					}
-					if (CTimer::GetFrameCounter() & 1) {
+					if (brightFlash) {
 						CPointLights::AddLight(CPointLights::LIGHT_POINT, explosion.m_vecPosition, CVector(0.0f, 0.0f, 0.0f), 15.0f, 1.0f, 0.0f, 0.0f, CPointLights::FOG_NONE, true);
 						CCoronas::RegisterCorona((uintptr)&explosion, 200, 100, 0, 255, explosion.m_vecPosition, 6.0f, 80.0f, gpCoronaTexture[0], CCoronas::TYPE_NORMAL, CCoronas::REFLECTION_ON, CCoronas::LOSCHECK_OFF, CCoronas::STREAK_OFF, 0.0f);
 					} else
