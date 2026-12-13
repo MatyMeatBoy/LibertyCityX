@@ -69,6 +69,8 @@ La R36H completó los doce tramos rectos con el Kuruma a 640 × 480 y 59,936 Hz.
 
 La GPU con lluvia registró p95 de 29,86 ms en Portland, 31,91 ms en Staunton y 29,73 ms en Shoreside. En Portland nublado quedó en 12,80 ms. Las pasadas no validan el audio audible, el mando físico, los cruces de isla ni la equivalencia de colisiones a 60.
 
+En un perfil aislado de la R36H con la revisión de prueba cf72658e se registraron ocho disparos de pistola y una explosión de coche en cada prueba con límite de 30 y 60. En la ventana de un segundo alrededor de la explosión se midieron 29,38 FPS con p95 de 37,42 ms y 57,26 FPS con p95 de 21,28 ms, respectivamente. Esto verifica los eventos del escenario. La equivalencia de trayectorias y daños necesita ensayos controlados adicionales.
+
 `python3 tools/r36h/coverage_matrix.py inventario.json informe1.json informe2.json --platform R36H` cruza el catálogo de vehículos y explosiones con los informes de un solo equipo. Conserva cada medición por separado y deja vacías las pruebas pendientes. Los vehículos manejables requieren una observación del jugador como conductor, el RC requiere control remoto y los vehículos de guion requieren un envío al renderizador. La matriz exige recorridos rápidos bajo cada clima en cada isla.
 
 La edición final de R36H/R36S debe arrancar desde Ports con Vulkan activo. Mantener el ejecutable GLES de referencia para las comparaciones locales. La prueba `--vulkan-device-probe` comprueba el arranque y la presentación a través de `rw::Device`. Para validar el juego completo, arrancar sin esa opción y comprobar la API efectiva en el registro.
