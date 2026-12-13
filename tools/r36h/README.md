@@ -336,6 +336,9 @@ La traza de motor desglosa la carga de modelos DFF, la carga de diccionarios de 
 
 Las subidas nativas consultan una vez por tanda el formato, el límite de tamaño y los tipos de memoria Vulkan. La descripción de las copias de nivel queda en almacenamiento local de tamaño fijo. En cuatro parejas de ensayos PC con 806 texturas, la mediana del bloque de subida inicial pasó de 34,12 a 32,99 ms, con variación entre pasadas. Las pruebas conservaron los hashes de píxeles y mipmaps y completaron la subida tras un fallo de creación de imagen inducido. Queda pendiente cuantificar el efecto en Mali.
 
+Cada posición de cuadro Vulkan conserva hasta 16 búferes intermedios de textura con un máximo de 2 MiB. Los reutiliza después de esperar su fence. En el ensayo de 256 escrituras repetidas, el control creó 256 búferes y la candidata creó uno. Se comprobaron los bytes escritos, los hashes RGBA y mipmap de 806 texturas y la recuperación de un fallo inducido. Dos recorridos completos en Portland cerraron sin errores de subida. Tuvieron distintas distancias y cantidades de datos, por lo que la diferencia de cadencia no se atribuye al cambio. La prueba de arranque ARM64 en QEMU presentó 90 cuadros con dos cuadros en vuelo.
+
+
 
 
 Con un frontend EGL/GBM de Mesa en una ruta temporal, Zink detectó el dispositivo Vulkan Mali-G31, pero el aviso de `fillModeNonSolid` y `shaderClipDistance` precedió al fallo de creación de la superficie GBM/EGL. El juego sigue usando el backend GLES del dispositivo.

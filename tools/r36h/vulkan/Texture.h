@@ -58,6 +58,7 @@ public:
     void Reset();
     VkDeviceSize UploadBytes() const { return uploadBytes; }
     VkDeviceSize AllocatedBytes() const { return allocatedBytes; }
+    VkDeviceSize Capacity() const { return capacity; }
 
 private:
     friend class Texture;
@@ -66,6 +67,8 @@ private:
     VkDeviceMemory memory = VK_NULL_HANDLE;
     VkDeviceSize uploadBytes = 0;
     VkDeviceSize allocatedBytes = 0;
+    VkDeviceSize capacity = 0;
+    bool coherent = false;
 };
 
 class Texture {
@@ -80,6 +83,7 @@ public:
     VkResult Upload(VkPhysicalDevice physical, VkDevice device, VkCommandBuffer commands,
                     const TextureSource &source, TextureStaging &staging,
                     TextureUploadTimes *times = nullptr);
+    // A reusable staging buffer must have retired on the graphics queue.
     VkResult Upload(const TextureUploadDevice &physical, VkDevice device, VkCommandBuffer commands,
                     const TextureSource &source, TextureStaging &staging,
                     TextureUploadTimes *times = nullptr);

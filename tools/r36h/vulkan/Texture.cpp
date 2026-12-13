@@ -191,7 +191,8 @@ void TextureStaging::Reset()
     buffer = VK_NULL_HANDLE;
     memory = VK_NULL_HANDLE;
     device = VK_NULL_HANDLE;
-    uploadBytes = allocatedBytes = 0;
+    uploadBytes = allocatedBytes = capacity = 0;
+    coherent = false;
 }
 
 Texture::~Texture() { Reset(); }
@@ -230,13 +231,15 @@ TextureUploadDevice::TextureUploadDevice(VkPhysicalDevice physical)
 VkResult Texture::Upload(VkPhysicalDevice physical, VkDevice target, VkCommandBuffer commands,
                          const TextureSource &source, TextureStaging &staging, TextureUploadTimes *times)
 {
+    if (staging.device)
+        return VK_ERROR_INITIALIZATION_FAILED;
     return Upload(TextureUploadDevice(physical), target, commands, source, staging, times);
 }
 
 VkResult Texture::Upload(const TextureUploadDevice &physical, VkDevice target, VkCommandBuffer commands,
                          const TextureSource &source, TextureStaging &staging, TextureUploadTimes *times)
 {
-    if (!physical.maxImageDimension2D || !target || !commands || device || staging.device ||
+    if (!physical.maxImageDimension2D || !target || !commands || device ||
         !source.extent.width || !source.extent.height || source.levels.empty())
         return VK_ERROR_INITIALIZATION_FAILED;
     const uint32_t availableLevels = MipCount(source.extent);
@@ -258,6 +261,10 @@ VkResult Texture::Upload(const TextureUploadDevice &physical, VkDevice target, V
     const uint32_t uploadedLevels = uint32_t(source.levels.size());
     size_t bytes = 0;
     if (!SetupCopies(source, copies, bytes))
+        return VK_ERROR_INITIALIZATION_FAILED;
+
+    const bool reuseStaging = staging.device != VK_NULL_HANDLE;
+    if (reuseStaging && (staging.device != target || staging.capacity < bytes))
         return VK_ERROR_INITIALIZATION_FAILED;
 
     using Clock = std::chrono::steady_clock;
@@ -316,25 +323,34 @@ VkResult Texture::Upload(const TextureUploadDevice &physical, VkDevice target, V
     if (times)
         finishPhase(times->imageSetupNs);
 
-    VkBufferCreateInfo bufferInfo{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-    bufferInfo.size = bytes;
-    bufferInfo.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
-    result = vkCreateBuffer(target, &bufferInfo, nullptr, &pending.buffer);
-    if (result != VK_SUCCESS)
-        return result;
-    vkGetBufferMemoryRequirements(target, pending.buffer, &requirement);
-    allocation.allocationSize = requirement.size;
-    allocation.memoryTypeIndex = FindMemory(memories, requirement.memoryTypeBits,
-                                            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
-                                            VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-    if (allocation.memoryTypeIndex == UINT32_MAX)
-        return VK_ERROR_FEATURE_NOT_PRESENT;
-    result = vkAllocateMemory(target, &allocation, nullptr, &pending.memory);
-    if (result == VK_SUCCESS)
+    auto &upload = reuseStaging ? staging : pending;
+    if (!reuseStaging) {
+        VkBufferCreateInfo bufferInfo{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+        bufferInfo.size = bytes;
+        bufferInfo.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+        result = vkCreateBuffer(target, &bufferInfo, nullptr, &pending.buffer);
+        if (result != VK_SUCCESS)
+            return result;
+        vkGetBufferMemoryRequirements(target, pending.buffer, &requirement);
+        allocation.allocationSize = requirement.size;
+        allocation.memoryTypeIndex = FindMemory(memories, requirement.memoryTypeBits,
+                                                VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
+                                                VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+        if (allocation.memoryTypeIndex == UINT32_MAX)
+            return VK_ERROR_FEATURE_NOT_PRESENT;
+        result = vkAllocateMemory(target, &allocation, nullptr, &pending.memory);
+        if (result != VK_SUCCESS)
+            return result;
         result = vkBindBufferMemory(target, pending.buffer, pending.memory, 0);
+        if (result != VK_SUCCESS)
+            return result;
+        pending.capacity = bytes;
+        pending.allocatedBytes = requirement.size;
+        pending.coherent = (memories.memoryTypes[allocation.memoryTypeIndex].propertyFlags &
+                            VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0;
+    }
     void *mapped = nullptr;
-    if (result == VK_SUCCESS)
-        result = vkMapMemory(target, pending.memory, 0, VK_WHOLE_SIZE, 0, &mapped);
+    result = vkMapMemory(target, upload.memory, 0, VK_WHOLE_SIZE, 0, &mapped);
     if (result != VK_SUCCESS)
         return result;
     if (times)
@@ -346,14 +362,13 @@ VkResult Texture::Upload(const TextureUploadDevice &physical, VkDevice target, V
             break;
         }
     }
-    if (result == VK_SUCCESS &&
-        !(memories.memoryTypes[allocation.memoryTypeIndex].propertyFlags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)) {
+    if (result == VK_SUCCESS && !upload.coherent) {
         VkMappedMemoryRange flush{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE};
-        flush.memory = pending.memory;
+        flush.memory = upload.memory;
         flush.size = VK_WHOLE_SIZE;
         result = vkFlushMappedMemoryRanges(target, 1, &flush);
     }
-    vkUnmapMemory(target, pending.memory);
+    vkUnmapMemory(target, upload.memory);
     if (result != VK_SUCCESS)
         return result;
     if (times)
@@ -361,7 +376,7 @@ VkResult Texture::Upload(const TextureUploadDevice &physical, VkDevice target, V
 
     Barrier(commands, fresh.image, 0, count, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
             VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, VK_ACCESS_TRANSFER_WRITE_BIT);
-    vkCmdCopyBufferToImage(commands, pending.buffer, fresh.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+    vkCmdCopyBufferToImage(commands, upload.buffer, fresh.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                            uploadedLevels, copies.data());
     if (generate)
         GenerateMips(commands, fresh.image, source.extent, count);
@@ -374,11 +389,15 @@ VkResult Texture::Upload(const TextureUploadDevice &physical, VkDevice target, V
     std::swap(view, fresh.view);
     std::swap(sampler, fresh.sampler);
     levelCount = count;
-    std::swap(staging.device, pending.device);
-    std::swap(staging.buffer, pending.buffer);
-    std::swap(staging.memory, pending.memory);
+    if (!reuseStaging) {
+        std::swap(staging.device, pending.device);
+        std::swap(staging.buffer, pending.buffer);
+        std::swap(staging.memory, pending.memory);
+        staging.capacity = pending.capacity;
+        staging.allocatedBytes = pending.allocatedBytes;
+        staging.coherent = pending.coherent;
+    }
     staging.uploadBytes = bytes;
-    staging.allocatedBytes = requirement.size;
     return VK_SUCCESS;
 }
 

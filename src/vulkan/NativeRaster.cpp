@@ -47,6 +47,8 @@ size_t dirtyRasterCount = 0;
 struct FrameRasters
 {
     std::vector<std::unique_ptr<TextureStaging>> staging;
+    std::vector<std::unique_ptr<TextureStaging>> reusableStaging;
+    VkDeviceSize reusableStagingBytes = 0;
     std::vector<std::unique_ptr<Texture>> retired;
     std::vector<std::unique_ptr<CameraRaster>> retiredCameras;
     uint64_t stagingBytes = 0;
@@ -476,6 +478,21 @@ VkResult UploadNativeRasters(VkPhysicalDevice physical, VkDevice device, VkComma
             trace.pending.rastersRetired += frame.retired.size() + frame.retiredCameras.size();
             trace.stagingInFlightBytes -= frame.stagingBytes;
         }
+        // Panel::BeginFrame has waited for the fence associated with this slot.
+        constexpr VkDeviceSize cacheLimit = 2 * 1024 * 1024;
+        constexpr size_t cacheBufferLimit = 16;
+        // Keep the sizes from the latest upload batch instead of retaining stale sizes.
+        if (!frame.staging.empty()) {
+            frame.reusableStaging.clear();
+            frame.reusableStagingBytes = 0;
+        }
+        for (auto &upload : frame.staging) {
+            if (frame.reusableStaging.size() < cacheBufferLimit &&
+                upload->AllocatedBytes() <= cacheLimit - frame.reusableStagingBytes) {
+                frame.reusableStagingBytes += upload->AllocatedBytes();
+                frame.reusableStaging.push_back(std::move(upload));
+            }
+        }
         frame.stagingBytes = 0;
         frame.staging.clear();
         frame.retired.clear();
@@ -494,15 +511,30 @@ VkResult UploadNativeRasters(VkPhysicalDevice physical, VkDevice device, VkComma
         TextureSource source;
         source.createSampler = false;
         source.extent = {uint32_t(data.mips[0].width), uint32_t(data.mips[0].height)};
+        VkDeviceSize bytes = 0;
         for (const auto &mip : data.mips) {
             if (!mip.written)
                 break;
             source.levels.push_back({mip.pixels.data(), mip.pixels.size(), size_t(mip.width) * 4});
+            bytes += mip.pixels.size();
         }
         source.generateMipmaps = source.levels.size() == 1 && data.mips.size() > 1 &&
                                  (entry.first->format & Raster::AUTOMIPMAP);
         auto texture = std::make_unique<Texture>();
-        auto upload = std::make_unique<TextureStaging>();
+        auto best = frame.reusableStaging.end();
+        for (auto it = frame.reusableStaging.begin(); it != frame.reusableStaging.end(); ++it) {
+            if ((*it)->Capacity() >= bytes && (*it)->Capacity() - bytes <= bytes &&
+                (best == frame.reusableStaging.end() || (*it)->Capacity() < (*best)->Capacity()))
+                best = it;
+        }
+        std::unique_ptr<TextureStaging> upload;
+        if (best == frame.reusableStaging.end()) {
+            upload = std::make_unique<TextureStaging>();
+        } else {
+            upload = std::move(*best);
+            frame.reusableStagingBytes -= upload->AllocatedBytes();
+            frame.reusableStaging.erase(best);
+        }
         TextureUploadTimes times;
         const VkResult result = texture->Upload(uploadDevice, device, commands, source, *upload,
                                                 trace.path ? &times : nullptr);
