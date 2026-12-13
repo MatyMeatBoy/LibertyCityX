@@ -526,7 +526,24 @@ CPhysical::ApplyAirResistance(void)
 	}else{
 		float f = Pow(1.0f/Abs(m_fAirResistance*0.5f*m_vecMoveSpeed.MagnitudeSqr() + 1.0f), CTimer::GetTimeStep());
 		m_vecMoveSpeed *= f;
+#ifdef FIX_BUGS
+		// Cache the effective step, including temporary steps set by the timer's callers.
+		static float dampingStep = 0.0f;
+		static float turnDamping = 1.0f;
+		const float step = CTimer::GetTimeStep();
+		if(step != dampingStep){
+			dampingStep = step;
+			if(step == CTimer::GetDefaultTimeStep())
+				turnDamping = 0.99f;
+			else if(step == 0.0f)
+				turnDamping = 1.0f;
+			else
+				turnDamping = Pow(0.99f, CTimer::GetTimeStepFix());
+		}
+		m_vecTurnSpeed *= turnDamping;
+#else
 		m_vecTurnSpeed *= 0.99f;
+#endif
 	}
 }
 
