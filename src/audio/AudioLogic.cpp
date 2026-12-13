@@ -8843,6 +8843,14 @@ cAudioManager::ClearMissionAudio()
 	}
 }
 
+static uint32
+ConsumeMissionAudioTicks(uint32 &remaining, uint32 elapsed)
+{
+	const uint32 consumed = Min(remaining, elapsed);
+	remaining -= consumed;
+	return elapsed - consumed;
+}
+
 void
 cAudioManager::ProcessMissionAudio()
 {
@@ -8852,11 +8860,16 @@ cAudioManager::ProcessMissionAudio()
 	float distSquared;
 	CVector vec;
 
-	static uint8 nCheckPlayingDelay = 0;
-	static uint8 nFramesUntilFailedLoad = 0;
-	static uint8 nFramesForPretendPlaying = 0;
+	static uint32 nCheckPlayingDelay = 0;
+	static uint32 nLoadTicksRemaining = 0;
+	static uint32 nPretendPlayingTicksRemaining = 0;
 
 	if (m_bIsInitialised && m_nMissionAudioSampleIndex != NO_SAMPLE) {
+#ifdef FIX_BUGS
+		const uint32 elapsedTicks = CTimer::GetIsPaused() ? 0 : CTimer::GetLogicalFramesPassed();
+#else
+		const uint32 elapsedTicks = 1;
+#endif
 		switch (m_nMissionAudioLoadingStatus) {
 		case LOADING_STATUS_NOT_LOADED:
 #ifdef GTA_PS2
@@ -8866,7 +8879,7 @@ cAudioManager::ProcessMissionAudio()
 			SampleManager.PreloadStreamedFile(m_nMissionAudioSampleIndex, 1);
 			m_nMissionAudioLoadingStatus = LOADING_STATUS_LOADED;
 #endif
-			nFramesUntilFailedLoad = 0;
+			nLoadTicksRemaining = 90;
 			break;
 		case LOADING_STATUS_LOADING:
 #ifdef GTA_PS2
@@ -8875,19 +8888,21 @@ cAudioManager::ProcessMissionAudio()
 				// fallthrough
 			else
 #endif
-			if (++nFramesUntilFailedLoad >= 90) {
-				nFramesForPretendPlaying = 0;
+			if (elapsedTicks >= nLoadTicksRemaining) {
+				nPretendPlayingTicksRemaining = 120;
 				g_bMissionAudioLoadFailed = TRUE;
-				nFramesUntilFailedLoad = 0;
 				m_nMissionAudioLoadingStatus = LOADING_STATUS_LOADED;
 				return;
 			}
 #ifdef GTA_PS2
 			else {
+				nLoadTicksRemaining -= elapsedTicks;
 				// try loading again
 				SampleManager.LoadPedComment(m_nMissionAudioSampleIndex);
 				return;
 			}
+#else
+			nLoadTicksRemaining -= elapsedTicks;
 #endif
 		case LOADING_STATUS_LOADED:
 			if (!m_bIsMissionAudioAllowedToPlay)
@@ -8898,11 +8913,12 @@ cAudioManager::ProcessMissionAudio()
 #ifdef GTA_PS2
 					SampleManager.StopChannel(CHANNEL_POLICE_RADIO); // why?
 #endif
-					nFramesForPretendPlaying = 0;
+					nPretendPlayingTicksRemaining = 0;
 					nCheckPlayingDelay = 0;
-					nFramesUntilFailedLoad = 0;
+					nLoadTicksRemaining = 0;
 				} else if (!m_bIsPaused) {
-					if (++nFramesForPretendPlaying >= 120) {
+					ConsumeMissionAudioTicks(nPretendPlayingTicksRemaining, elapsedTicks);
+					if (nPretendPlayingTicksRemaining == 0) {
 						m_nMissionAudioPlayStatus = PLAY_STATUS_FINISHED;
 						m_nMissionAudioSampleIndex = NO_SAMPLE;
 					} else
@@ -8959,7 +8975,8 @@ cAudioManager::ProcessMissionAudio()
 #endif
 				}
 				m_nMissionAudioPlayStatus = PLAY_STATUS_PLAYING;
-				nCheckPlayingDelay = 30;
+				// The first 30 original checks allow the backend to start the voice.
+				nCheckPlayingDelay = 31;
 				break;
 			case PLAY_STATUS_PLAYING:
 				if (m_bTimerJustReset) {
@@ -8971,9 +8988,14 @@ cAudioManager::ProcessMissionAudio()
 				}
 				if (MissionScriptAudioUsesPoliceChannel(m_nMissionAudioSampleIndex)) {
 					if (!m_bIsPaused) {
-						if (nCheckPlayingDelay > 0) {
-							nCheckPlayingDelay--;
-						} else if (GetMissionScriptPoliceAudioPlayingStatus() == PLAY_STATUS_FINISHED || m_nMissionAudioFramesToPlay-- == 0) {
+						const bool waitingToCheck = nCheckPlayingDelay != 0;
+						const uint32 excessTicks = ConsumeMissionAudioTicks(nCheckPlayingDelay, elapsedTicks);
+						if (nCheckPlayingDelay != 0)
+							break;
+						// The tick that ends the startup delay is also the first watchdog check.
+						const uint32 playingTicks = excessTicks + (waitingToCheck ? 1 : 0);
+						if (GetMissionScriptPoliceAudioPlayingStatus() == PLAY_STATUS_FINISHED ||
+						    playingTicks > uint32(Max(0, m_nMissionAudioFramesToPlay))) {
 							m_nMissionAudioPlayStatus = PLAY_STATUS_FINISHED;
 							m_nMissionAudioSampleIndex = NO_SAMPLE;
 #ifdef GTA_PS2
@@ -8982,14 +9004,17 @@ cAudioManager::ProcessMissionAudio()
 							SampleManager.StopStreamedFile(1);
 #endif
 							m_nMissionAudioFramesToPlay = 0;
-						}
+						} else
+							m_nMissionAudioFramesToPlay -= int32(playingTicks);
 					}
 				} else if (m_bIsMissionAudioPlaying) {
+					ConsumeMissionAudioTicks(nCheckPlayingDelay, elapsedTicks);
 #ifdef GTA_PS2
-					if (!SampleManager.GetChannelUsedFlag(CHANNEL_MISSION_AUDIO) && !m_bIsPaused && !m_bWasPaused) {
+					const bool playing = SampleManager.GetChannelUsedFlag(CHANNEL_MISSION_AUDIO);
 #else
-					if (!SampleManager.IsStreamPlaying(1) && !m_bIsPaused && !m_bWasPaused) {
+					const bool playing = SampleManager.IsStreamPlaying(1);
 #endif
+					if (!playing && !m_bIsPaused && !m_bWasPaused && nCheckPlayingDelay == 0) {
 						m_nMissionAudioPlayStatus = PLAY_STATUS_FINISHED;
 						m_nMissionAudioSampleIndex = NO_SAMPLE;
 #ifdef GTA_PS2
@@ -9014,7 +9039,8 @@ cAudioManager::ProcessMissionAudio()
 				} else {
 					if (m_bIsPaused)
 						break;
-					if (nCheckPlayingDelay-- > 0) {
+					ConsumeMissionAudioTicks(nCheckPlayingDelay, elapsedTicks);
+					if (nCheckPlayingDelay != 0) {
 #ifdef GTA_PS2
 						if (!SampleManager.GetChannelUsedFlag(CHANNEL_MISSION_AUDIO))
 #else
@@ -9022,7 +9048,9 @@ cAudioManager::ProcessMissionAudio()
 #endif
 							break;
 						nCheckPlayingDelay = 0;
-					}
+					} else
+						// An unconfirmed start gets its first EOF check on the next logical tick.
+						nCheckPlayingDelay = 1;
 					m_bIsMissionAudioPlaying = TRUE;
 				}
 				break;
