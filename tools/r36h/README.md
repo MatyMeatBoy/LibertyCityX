@@ -315,6 +315,9 @@ En la maniobra con lluvia a 59,936 Hz, ambas variantes conservaron una copia de 
 
 En la maniobra instrumentada de streaming, `CStreaming::Update` registró p50 de 0,134 ms, p95 de 5,02 ms y p99 de 25,75 ms. En el peor cuadro de lógica, la actualización ocupó 29,18 de 31,11 ms. No se registraron esperas de `CdStreamSync` en esa ventana. Esto ubica los picos en la actualización del streaming y deja abierta la atribución a conversión, subida de texturas u otra parte de esa actualización.
 
+La traza de motor desglosa la carga de modelos DFF, la carga de diccionarios de texturas TXD, la liberación de espacio y la preparación de lecturas. En una pasada Vulkan en PC, la actualización de streaming más lenta en la ventana analizada tomó 3,14 ms. De ese total, 3,08 ms correspondieron a TXD y no hubo espera síncrona de lectura. Esta medición separa TXD de las otras fases, pero no separa aún su decodificación de la creación o subida de texturas. La atribución de los picos de Mali requiere una pasada nueva en la R36H.
+
+
 Con un frontend EGL/GBM de Mesa en una ruta temporal, Zink detectó el dispositivo Vulkan Mali-G31, pero el aviso de `fillModeNonSolid` y `shaderClipDistance` precedió al fallo de creación de la superficie GBM/EGL. El juego sigue usando el backend GLES del dispositivo.
 
 Otra tanda a 59,936 Hz comparó el cambio de gotas con dos variantes sobre el mismo cambio:

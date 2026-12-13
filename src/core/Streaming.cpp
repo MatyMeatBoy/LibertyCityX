@@ -513,6 +513,9 @@ RegisterAtomicMemPtrsCB(RpAtomic *atomic, void *data)
 bool
 CStreaming::ConvertBufferToObject(int8 *buf, int32 streamId)
 {
+#ifdef __linux__
+	FrameProbe::Section profile(streamId < STREAM_OFFSET_TXD ? FrameProbe::Phase::StreamModel : FrameProbe::Phase::StreamTxd);
+#endif
 	RwMemory mem;
 	RwStream *stream;
 	int cdsize;
@@ -674,6 +677,9 @@ CStreaming::ConvertBufferToObject(int8 *buf, int32 streamId)
 bool
 CStreaming::FinishLoadingLargeFile(int8 *buf, int32 streamId)
 {
+#ifdef __linux__
+	FrameProbe::Section profile(streamId < STREAM_OFFSET_TXD ? FrameProbe::Phase::StreamModel : FrameProbe::Phase::StreamTxd);
+#endif
 	RwMemory mem;
 	RwStream *stream;
 	uint32 startTime, endTime, timeDiff;
@@ -1725,6 +1731,9 @@ CStreaming::GetNextFileOnCd(int32 lastPosn, bool priority)
 void
 CStreaming::RequestModelStream(int32 ch)
 {
+#ifdef __linux__
+	FrameProbe::Section profile(FrameProbe::Phase::StreamDispatch);
+#endif
 	int lastPosn, imgOffset, streamId;
 	int totalSize;
 	uint32 posn, size, unused;
@@ -2703,6 +2712,9 @@ CStreaming::DeleteRwObjectsNotInFrustumInSectorList(CPtrList &list, size_t mem)
 void
 CStreaming::MakeSpaceFor(int32 size)
 {
+#ifdef __linux__
+	FrameProbe::Section profile(FrameProbe::Phase::StreamMakeSpace);
+#endif
 #ifdef FIX_BUGS
 #define MB (1024 * 1024)
 	if(ms_memoryAvailable == 0) {

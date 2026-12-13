@@ -36,7 +36,7 @@ uint64 Now()
 struct Sample {
 	uint64 begin, game, audio, render, present, end;
 	uint64 streaming, cdWait;
-	uint64 streamRequest, streamEvict, streamLoad;
+	uint64 streamRequest, streamEvict, streamLoad, streamModel, streamTxd, streamMakeSpace, streamDispatch;
 	uint32 cdWaitCount;
 	int32 streamPending;
 	uint64 renderList, sceneDraw;
@@ -103,7 +103,7 @@ struct Trace {
 				"accelerate,brake,steering,stream_ns,cd_wait_ns,cd_wait_count,stream_pending,"
 				"render_list_ns,scene_draw_ns,present_end_ns,collision_steps,collision_checks,collision_rollbacks,"
 				"collision_early_rollbacks,collision_blocker_type,collision_blocker_model,"
-				"stream_request_ns,stream_evict_ns,stream_load_ns");
+				"stream_request_ns,stream_evict_ns,stream_load_ns,stream_model_ns,stream_txd_ns,stream_make_space_ns,stream_dispatch_ns");
 		if (coverage)
 			fputs(",zone,level,clock_minutes,weather_from,weather_to,weather_blend,rain,fog,weapon,weapon_use_mask,explosion_mask,explosion_count,stock_vehicle_render_mask,driven_vehicle,remote_vehicle,district", file);
 		fputc('\n', file);
@@ -125,6 +125,8 @@ struct Trace {
 					s.collisionSteps, s.collisionChecks, s.collisionRollbacks, s.collisionEarlyRollbacks,
 					s.collisionBlockerType, s.collisionBlockerModel,
 					uint64_t(s.streamRequest), uint64_t(s.streamEvict), uint64_t(s.streamLoad));
+			fprintf(file, ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64,
+					uint64_t(s.streamModel), uint64_t(s.streamTxd), uint64_t(s.streamMakeSpace), uint64_t(s.streamDispatch));
 			if (coverage)
 				fprintf(file, ",%d,%d,%d,%d,%d,%.5f,%.5f,%.5f,%d,%u,%u,%u,%" PRIu64 ",%d,%d,%s",
 					s.zone, s.level, s.clockMinutes, s.weatherFrom, s.weatherTo,
@@ -218,6 +220,18 @@ FrameProbe::Section::~Section()
 	case Phase::StreamLoad:
 		probe->streamLoadNs += elapsed;
 		break;
+	case Phase::StreamModel:
+		probe->streamModelNs += elapsed;
+		break;
+	case Phase::StreamTxd:
+		probe->streamTxdNs += elapsed;
+		break;
+	case Phase::StreamMakeSpace:
+		probe->streamMakeSpaceNs += elapsed;
+		break;
+	case Phase::StreamDispatch:
+		probe->streamDispatchNs += elapsed;
+		break;
 	case Phase::CdWait:
 		probe->cdWaitNs += elapsed;
 		++probe->cdWaitCount;
@@ -300,6 +314,10 @@ FrameProbe::~FrameProbe()
 	s.streamRequest = streamRequestNs;
 	s.streamEvict = streamEvictNs;
 	s.streamLoad = streamLoadNs;
+	s.streamModel = streamModelNs;
+	s.streamTxd = streamTxdNs;
+	s.streamMakeSpace = streamMakeSpaceNs;
+	s.streamDispatch = streamDispatchNs;
 	s.cdWait = cdWaitNs;
 	s.cdWaitCount = cdWaitCount;
 	s.streamPending = streamPending;

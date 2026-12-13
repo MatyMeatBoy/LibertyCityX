@@ -7,7 +7,10 @@ class CEntity;
 class FrameProbe
 {
 public:
-	enum class Phase { Streaming, StreamRequest, StreamEvict, StreamLoad, CdWait, RenderList, SceneDraw };
+	enum class Phase {
+		Streaming, StreamRequest, StreamEvict, StreamLoad, CdWait, RenderList, SceneDraw,
+		StreamModel, StreamTxd, StreamMakeSpace, StreamDispatch
+	};
 	class Section
 	{
 	public:
@@ -50,6 +53,10 @@ private:
 	uint64 streamRequestNs = 0;
 	uint64 streamEvictNs = 0;
 	uint64 streamLoadNs = 0;
+	uint64 streamModelNs = 0;
+	uint64 streamTxdNs = 0;
+	uint64 streamMakeSpaceNs = 0;
+	uint64 streamDispatchNs = 0;
 	uint64 cdWaitNs = 0;
 	uint32 cdWaitCount = 0;
 	int32 streamPending = 0;

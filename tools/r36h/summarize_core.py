@@ -141,19 +141,18 @@ def summarize(rows, cap, start, duration, require_control):
             "cd_wait_count": sum(int(row["cd_wait_count"]) for row in window),
             "max_pending_after_update": max(int(row["stream_pending"]) for row in window),
         }
-        stages = ("request", "evict", "load")
-        for stage in stages:
-            field = f"stream_{stage}_ns"
-            if field in first:
-                report["streaming"][f"{stage}_ms"] = percentiles_ms(window, field)
-        if all(f"stream_{stage}_ns" in first for stage in stages):
+        stages = ("request", "evict", "load", "model", "txd", "make_space", "dispatch")
+        available_stages = [stage for stage in stages if f"stream_{stage}_ns" in first]
+        for stage in available_stages:
+            report["streaming"][f"{stage}_ms"] = percentiles_ms(window, f"stream_{stage}_ns")
+        if {"request", "evict", "load"} <= set(available_stages):
             slowest = sorted(window, key=lambda row: int(row["stream_ns"]), reverse=True)[:5]
             report["streaming"]["slowest_updates"] = [
                 {
                     "frame": int(row["frame"]),
                     "update_ms": int(row["stream_ns"]) / 1_000_000,
                     "cd_wait_ms": int(row["cd_wait_ns"]) / 1_000_000,
-                    **{f"{stage}_ms": int(row[f"stream_{stage}_ns"]) / 1_000_000 for stage in stages},
+                    **{f"{stage}_ms": int(row[f"stream_{stage}_ns"]) / 1_000_000 for stage in available_stages},
                 }
                 for row in slowest
             ]
