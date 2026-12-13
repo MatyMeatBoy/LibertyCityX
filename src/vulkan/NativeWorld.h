@@ -19,6 +19,7 @@ bool OpenNativeWorld(Panel &panel);
 void CloseNativeWorld();
 void BeginNativeWorldFrame();
 void SetNativeWorldCamera(rw::Camera *camera);
+void InvalidateNativeWorldViewport();
 NativeWorldProbeStats GetNativeWorldProbeStats();
 bool StageNativeIm3DVertices(const void *vertices, std::size_t bytes, VkDeviceSize &offset);
 bool DrawNativeIm3D(rw::Camera &camera, const std::array<float, 16> &transform, VkPrimitiveTopology topology,

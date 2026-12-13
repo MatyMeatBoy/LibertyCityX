@@ -83,6 +83,7 @@ struct NativeWorld {
     void BeginFrame();
     void SetCamera(rw::Camera *activeCamera);
     void SetCameraUniforms(WorldUniforms &out) const;
+    void ApplyViewport(VkCommandBuffer commands, bool inverted);
     void PrewarmPipelines();
     void StorePipelines() const;
     void Draw(rw::Atomic &atomic);
@@ -97,6 +98,7 @@ struct NativeWorld {
     rw::Camera *camera = nullptr;
     std::array<float, 16> cameraView{}, cameraProjection{};
     std::array<float, 4> cameraFog{};
+    bool viewportReady = false;
     NativeWorldProbeStats stats;
     Texture white;
     VkDescriptorSetLayout setLayout{};
@@ -130,6 +132,7 @@ std::array<float, 4> Vector(const rw::V3d &xyz, float w = 0.0f)
 
 void NativeWorld::SetCamera(rw::Camera *activeCamera)
 {
+    viewportReady = false;
     camera = activeCamera && activeCamera->getFrame() ? activeCamera : nullptr;
     if (!camera)
         return;
@@ -241,8 +244,10 @@ VkPipelineVertexInputStateCreateInfo Immediate3DInput()
     return state;
 }
 
-void SetRenderViewport(VkCommandBuffer commands, bool inverted)
+void NativeWorld::ApplyViewport(VkCommandBuffer commands, bool inverted)
 {
+    if (viewportReady)
+        return;
     const auto extent = NativeRenderExtent();
     const float height = float(extent.height);
     const VkViewport viewport{0.0f, inverted ? height : 0.0f, float(extent.width),
@@ -250,6 +255,7 @@ void SetRenderViewport(VkCommandBuffer commands, bool inverted)
     const VkRect2D scissor{{0, 0}, extent};
     vkCmdSetViewport(commands, 0, 1, &viewport);
     vkCmdSetScissor(commands, 0, 1, &scissor);
+    viewportReady = true;
 }
 
 VkShaderModule LoadModule(VkDevice device, const std::string &filename)
@@ -457,6 +463,7 @@ void NativeWorld::StorePipelines() const
 void NativeWorld::BeginFrame()
 {
     stats = {};
+    viewportReady = false;
     frame = frames[panel.FrameSlot()].get();
     frame->uniforms.Reset();
     frame->skinUniforms.Reset();
@@ -687,7 +694,7 @@ bool NativeWorld::DrawImmediate(rw::Camera &camera, const std::array<float, 16> 
     if (!pipeline || !frame->uniforms.Append(data, offset))
         return false;
     const auto commands = panel.Commands();
-    SetRenderViewport(commands, inverted);
+    ApplyViewport(commands, inverted);
     vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
     vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &set, 1, &offset);
     vkCmdBindVertexBuffers(commands, 0, 1, &frame->meshBuffer, &vertexOffset);
@@ -793,7 +800,7 @@ void NativeWorld::Draw(rw::Atomic &atomic)
     const bool emulateGs = rw::GetRenderState(rw::GSALPHATEST);
     const auto gsRef = rw::GetRenderState(rw::GSALPHATESTREF) / 255.0f;
     const auto commands = panel.Commands();
-    SetRenderViewport(commands, inverted);
+    ApplyViewport(commands, inverted);
     // Between this atomic's draws no other renderer records bindings. Meshes
     // of the same geometry usually share both vertex input and pipeline.
     VkDeviceSize boundVertices = VK_WHOLE_SIZE;
@@ -992,6 +999,12 @@ void SetNativeWorldCamera(rw::Camera *camera)
 {
     if (world)
         world->SetCamera(camera);
+}
+
+void InvalidateNativeWorldViewport()
+{
+    if (world)
+        world->viewportReady = false;
 }
 
 NativeWorldProbeStats GetNativeWorldProbeStats()
