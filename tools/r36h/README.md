@@ -79,6 +79,9 @@ En el lanzallamas, las consultas de incendio de vehículos y el vencimiento de c
 
 Una ruta de entrada SDL sobre el juego real en PC accionó sucesivamente Colt45, Uzi, escopeta, AK-47 y M16 durante 6,5 segundos de juego por arma. Con límites de 30 y 60 se detectaron 23/22, 50/46, 5/6, 53/54 y 108/85 disparos. El recorrido con límite de 60 no sostuvo esa frecuencia de presentación. Esta comparación local deja abierta la atribución entre cadencia efectiva y animación de disparo. La diferencia de M16 requiere pruebas a pasos controlados.
 
+El ensayo a pasos fijos reprodujo un bloqueo tras el primer disparo con M16 y AK-47 a 60. La resta del paso de animación podía redondear por encima del marcador de disparo coincidente con el inicio del bucle. Se ajustó la comparación sólo para ese caso, en la animación principal de armas de impacto instantáneo y con límite superior a 30. En nueve segundos de prueba fija, M16 pasó de 1 a 120 disparos y AK-47 de 1 a 60. Las trazas de M16 a 30 y Uzi a 60 quedaron idénticas. Se descartó alterar la longitud del bucle de M16, porque igualaba los ensayos a pasos fijos pero reducía los disparos en la ruta real de PC con cadencia variable. La regularidad de la animación y el audio de disparos aún requieren verificación física.
+
+
 
 
 

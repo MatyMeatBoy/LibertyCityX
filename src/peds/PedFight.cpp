@@ -1,4 +1,5 @@
 #include "common.h"
+#include "skeleton.h"
 
 #include "main.h"
 #include "RpAnimBlend.h"
@@ -620,7 +621,13 @@ CPed::Attack(void)
 			m_pedIK.m_flags &= ~CPedIK::AIMS_WITH_ARM;
 	}
 
-	if (weaponAnimTime <= delayBetweenAnimAndFire || weaponAnimTime - weaponAnimAssoc->timeStep > delayBetweenAnimAndFire || !weaponAnimAssoc->IsRunning()) {
+	float fireMarker = delayBetweenAnimAndFire;
+	if (RsGlobal.maxFPS > 30 && ourWeapon->m_eWeaponFire == WEAPON_FIRE_INSTANT_HIT &&
+		weaponAnimAssoc->animId == ourWeapon->m_AnimToPlay && fireMarker == animStart) {
+		// Subtracting the animation step can round just above the loop-start marker.
+		fireMarker += 0.000001f;
+	}
+	if (weaponAnimTime <= fireMarker || weaponAnimTime - weaponAnimAssoc->timeStep > fireMarker || !weaponAnimAssoc->IsRunning()) {
 		if (weaponAnimAssoc->speed < 1.0f)
 			weaponAnimAssoc->speed = 1.0f;
 
