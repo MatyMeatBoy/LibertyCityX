@@ -2804,6 +2804,15 @@ CCam::Process_1stPerson(const CVector &CameraTarget, float TargetOrientation, fl
 
 static CVector vecHeadCamOffset(0.06f, 0.05f, 0.0f);
 
+static float
+HeldSniperZoomFactor(float timeStep)
+{
+	const float referenceStep = CTimer::GetDefaultTimeStep();
+	// Keep the original 30 FPS zoom rate when smaller steps compose.
+	const float referenceFactor = (255.0f * referenceStep + 10000.0f) / 10000.0f;
+	return Pow(referenceFactor, timeStep / referenceStep);
+}
+
 void
 CCam::Process_1rstPersonPedOnPC(const CVector&, float TargetOrientation, float, float)
 {
@@ -2920,10 +2929,11 @@ CCam::Process_1rstPersonPedOnPC(const CVector&, float TargetOrientation, float, 
 		if(Mode == MODE_SNIPER_RUNABOUT){
 			// no mouse wheel FOV buffering here like in normal sniper mode
 			if(CPad::GetPad(0)->SniperZoomIn() || CPad::GetPad(0)->SniperZoomOut()){
+				const float factor = HeldSniperZoomFactor(CTimer::GetTimeStep());
 				if(CPad::GetPad(0)->SniperZoomOut())
-					FOV *= (255.0f*CTimer::GetTimeStep() + 10000.0f) / 10000.0f;
+					FOV *= factor;
 				else
-					FOV /= (255.0f*CTimer::GetTimeStep() + 10000.0f) / 10000.0f;
+					FOV /= factor;
 			}
 
 			TheCamera.SetMotionBlur(180, 255, 180, 120, MOTION_BLUR_SNIPER);
@@ -3018,12 +3028,13 @@ CCam::Process_Sniper(const CVector &CameraTarget, float TargetOrientation, float
 		}
 	}
 	if((CPad::GetPad(0)->SniperZoomIn() || CPad::GetPad(0)->SniperZoomOut()) && !UseMouse){
+		const float factor = HeldSniperZoomFactor(CTimer::GetTimeStep());
 		if(CPad::GetPad(0)->SniperZoomOut()){
-			FOV *= (255.0f*CTimer::GetTimeStep() + 10000.0f) / 10000.0f;
+			FOV *= factor;
 			TargetFOV = FOV;
 			FOVSpeed = 0.0f;
 		}else{
-			FOV /= (255.0f*CTimer::GetTimeStep() + 10000.0f) / 10000.0f;
+			FOV /= factor;
 			TargetFOV = FOV;
 			FOVSpeed = 0.0f;
 		}
