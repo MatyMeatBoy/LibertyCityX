@@ -1,4 +1,6 @@
 #include <csignal>
+#include <cstdlib>
+#include <cstring>
 #define WITHWINDOWS
 #include "common.h"
 #if defined DETECT_JOYSTICK_MENU && defined XINPUT
@@ -484,6 +486,11 @@ void SaveINIControllerSettings()
 
 bool LoadINISettings()
 {
+#ifdef __linux__
+	const char *defaultLanguage = std::getenv("RE3_PORTMASTER_DEFAULT_LANGUAGE");
+	if (defaultLanguage && std::strcmp(defaultLanguage, "es") == 0)
+		FrontEndMenuManager.m_PrefsLanguage = CMenuManager::LANGUAGE_SPANISH;
+#endif
 	if (!ini.read(cfg))
 		return false;
 
