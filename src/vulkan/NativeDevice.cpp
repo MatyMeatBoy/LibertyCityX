@@ -465,7 +465,7 @@ void DrawIm2D(rw::PrimitiveType primitive, void *vertices, rw::int32 vertexCount
         Fail("could not bind the Im2D primitive pipeline");
         return;
     }
-    InvalidateNativeWorldViewport();
+    InvalidateNativeWorldDrawState();
     if (!raster) {
         if (!immediate.Draw(gpuVertices, verticesToUpload, indices, indicesToUpload))
             Fail("Im2D draw exceeded the frame buffer");
@@ -728,7 +728,7 @@ void DrawNativeScreenDroplets(const void *vertices, unsigned vertexCount, const 
         return;
     }
     droplets->BeginDraws(context.panel->Commands());
-    InvalidateNativeWorldViewport();
+    InvalidateNativeWorldDrawState();
     if (!droplets->DrawTexturedUV2(vertices, vertexCount, indices, indexCount, first, second)) {
         Fail("could not record the screen droplets");
         return;

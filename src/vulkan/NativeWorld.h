@@ -21,7 +21,7 @@ void CloseNativeWorld();
 void BeginNativeWorldFrame();
 void RecordNativeWorldFrame(bool gameplay, bool presented);
 void SetNativeWorldCamera(rw::Camera *camera);
-void InvalidateNativeWorldViewport();
+void InvalidateNativeWorldDrawState();
 NativeWorldProbeStats GetNativeWorldProbeStats();
 bool StageNativeIm3DVertices(const void *vertices, std::size_t bytes, VkDeviceSize &offset);
 bool DrawNativeIm3D(rw::Camera &camera, const std::array<float, 16> &transform, VkPrimitiveTopology topology,
