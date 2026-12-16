@@ -18,72 +18,106 @@ CText::CText(void)
 	memset(WideErrorString, 0, sizeof(WideErrorString));
 }
 
+static bool
+LoadGxtFile(const char *filename, CKeyArray &keys, CData &strings)
+{
+	constexpr size_t capacity = 0x40000;
+	const int fd = CFileMgr::OpenFile(filename);
+	if (!fd)
+		return false;
+
+	// The extra byte lets us reject oversized files instead of parsing a prefix.
+	uint8 *bytes = new uint8[capacity + 1];
+	const size_t length = CFileMgr::Read(fd, reinterpret_cast<char *>(bytes), capacity + 1);
+	CFileMgr::CloseFile(fd);
+	ssize_t offset = 0;
+	bool valid = length <= capacity;
+	while (valid && length - offset >= 8) {
+		const uint8 *section = bytes + offset;
+		const uint32 size = uint32(section[4]) | uint32(section[5]) << 8 |
+			uint32(section[6]) << 16 | uint32(section[7]) << 24;
+		offset += 8;
+		const bool isKeys = size != 0 && memcmp(section, "TKEY", 4) == 0;
+		const bool isStrings = size != 0 && memcmp(section, "TDAT", 4) == 0;
+		if (size > length - offset ||
+			(isKeys && (keys.entries || size % sizeof(CKeyEntry) != 0)) ||
+			(isStrings && (strings.chars || size % sizeof(wchar) != 0))) {
+			valid = false;
+			break;
+		}
+		if (isKeys)
+			keys.Load(size, bytes, &offset);
+		else if (isStrings)
+			strings.Load(size, bytes, &offset);
+		else
+			offset += size;
+	}
+	delete[] bytes;
+
+	if (!valid || size_t(offset) != length || keys.numEntries == 0 || strings.numChars == 0 ||
+		strings.chars[strings.numChars - 1] != 0)
+		return false;
+
+	for (int i = 0; i < keys.numEntries; ++i) {
+		const CKeyEntry &entry = keys.entries[i];
+#if defined(FIX_BUGS) || defined(FIX_BUGS_64)
+		const uintptr stringOffset = entry.valueOffset;
+#else
+		const uintptr stringOffset = reinterpret_cast<uintptr>(entry.value);
+#endif
+		if (stringOffset % sizeof(wchar) != 0 ||
+			stringOffset / sizeof(wchar) >= size_t(strings.numChars) ||
+			memchr(entry.key, 0, sizeof(entry.key)) == nil)
+			return false;
+	}
+	return true;
+}
+
 void
 CText::Load(void)
 {
-	uint8 *filedata;
-	char filename[32], type[4];
-	ssize_t offset, length;
-	size_t sectlen;
-
-	Unload();
-	filedata = new uint8[0x40000];
-
-	CFileMgr::SetDir("TEXT");
+	const char *filename = "AMERICAN.GXT";
 	switch(CMenuManager::m_PrefsLanguage){
 	case CMenuManager::LANGUAGE_AMERICAN:
-		sprintf(filename, "AMERICAN.GXT");
+		filename = "AMERICAN.GXT";
 		break;
 	case CMenuManager::LANGUAGE_FRENCH:
-		sprintf(filename, "FRENCH.GXT");
+		filename = "FRENCH.GXT";
 		break;
 	case CMenuManager::LANGUAGE_GERMAN:
-		sprintf(filename, "GERMAN.GXT");
+		filename = "GERMAN.GXT";
 		break;
 	case CMenuManager::LANGUAGE_ITALIAN:
-		sprintf(filename, "ITALIAN.GXT");
+		filename = "ITALIAN.GXT";
 		break;
 	case CMenuManager::LANGUAGE_SPANISH:
-		sprintf(filename, "SPANISH.GXT");
+		filename = "SPANISH.GXT";
 		break;
 #ifdef MORE_LANGUAGES
 	case CMenuManager::LANGUAGE_POLISH:
-		sprintf(filename, "POLISH.GXT");
+		filename = "POLISH.GXT";
 		break;
 	case CMenuManager::LANGUAGE_RUSSIAN:
-		sprintf(filename, "RUSSIAN.GXT");
+		filename = "RUSSIAN.GXT";
 		break;
 	case CMenuManager::LANGUAGE_JAPANESE:
-		sprintf(filename, "JAPANESE.GXT");
+		filename = "JAPANESE.GXT";
 		break;
 #endif
 	}
 
-	length = CFileMgr::LoadFile(filename, filedata, 0x40000, "rb");
-	CFileMgr::SetDir("");
-
-	offset = 0;
-	while(offset < length){
-		type[0] = filedata[offset++];
-		type[1] = filedata[offset++];
-		type[2] = filedata[offset++];
-		type[3] = filedata[offset++];
-		sectlen = (int)filedata[offset+3]<<24 | (int)filedata[offset+2]<<16 |
-			(int)filedata[offset+1]<<8 | (int)filedata[offset+0];
-		offset += 4;
-		if(sectlen != 0){
-			if(strncmp(type, "TKEY", 4) == 0)
-				keyArray.Load(sectlen, filedata, &offset);
-			else if(strncmp(type, "TDAT", 4) == 0)
-				data.Load(sectlen, filedata, &offset);
-			else
-				offset += sectlen;
+	Unload();
+	CFileMgr::SetDir("TEXT");
+	if (!LoadGxtFile(filename, keyArray, data)) {
+		keyArray.Unload();
+		data.Unload();
+		if (strcmp(filename, "AMERICAN.GXT") != 0 && !LoadGxtFile("AMERICAN.GXT", keyArray, data)) {
+			keyArray.Unload();
+			data.Unload();
 		}
 	}
-
+	CFileMgr::SetDir("");
 	keyArray.Update(data.chars);
-
-	delete[] filedata;
 }
 
 void
@@ -97,6 +131,26 @@ CText::Unload(void)
 wchar*
 CText::Get(const char *key)
 {
+#ifdef CUSTOM_FRONTEND_OPTIONS
+	if (CMenuManager::m_PrefsLanguage == CMenuManager::LANGUAGE_SPANISH) {
+		static wchar pedDensity[] = {'D','e','n','s','i','d','a','d',' ','d','e',' ','p','e','a','t','o','n','e','s',0};
+		static wchar carDensity[] = {'D','e','n','s','i','d','a','d',' ','d','e',' ','c','o','c','h','e','s',0};
+		if (strcmp(key, "FEM_PED") == 0)
+			return pedDensity;
+		if (strcmp(key, "FEM_CAR") == 0)
+			return carDensity;
+	}
+	if (strcmp(key, "FEM_ADD") == 0) {
+		static wchar spanish[] = {'D','i','b','u','j','a','d','o',' ','a','d','a','p','t','a','b','l','e',0};
+		static wchar english[] = {'A','d','a','p','t','i','v','e',' ','d','i','s','t','a','n','c','e',0};
+		return CMenuManager::m_PrefsLanguage == CMenuManager::LANGUAGE_SPANISH ? spanish : english;
+	}
+	if (strcmp(key, "FEM_MOD") == 0) {
+		static wchar spanish[] = {'G','e','s','t','o','r',' ','d','e',' ','m','o','d','s',0};
+		static wchar english[] = {'M','o','d',' ','m','a','n','a','g','e','r',0};
+		return CMenuManager::m_PrefsLanguage == CMenuManager::LANGUAGE_SPANISH ? spanish : english;
+	}
+#endif
 #if defined (FIX_BUGS) || defined(FIX_BUGS_64)
 	return keyArray.Search(key, data.chars);
 #else

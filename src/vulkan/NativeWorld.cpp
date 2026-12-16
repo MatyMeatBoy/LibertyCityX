@@ -17,10 +17,12 @@
 #include "WorldUniformBuffer.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <future>
 #include <iterator>
 #include <list>
 #include <map>
@@ -29,6 +31,9 @@
 #include <tuple>
 #include <unordered_map>
 #include <utility>
+
+#include "PipelineCache.h"
+#include "CommandRecorder.h" // last: redirects vkCmd*
 
 namespace re3::vulkan {
 namespace {
@@ -64,6 +69,43 @@ struct GeometryDraw {
     VkBuffer buffer = VK_NULL_HANDLE;
 };
 
+// Geometry used in this frame: either a cached packed layout plus the
+// offset of its bytes, or an owned layout with absolute offsets.
+struct FrameGeometry {
+    const GeometryDraw *packed = nullptr;
+    GeometryDraw owned;
+    VkBuffer buffer = VK_NULL_HANDLE;
+    VkDeviceSize base = 0;
+    const GeometryDraw &Draw() const { return packed ? *packed : owned; }
+};
+
+struct DescriptorKey {
+    VkImageView baseView;
+    VkSampler baseSampler;
+    VkImageView effectView;
+    VkSampler effectSampler;
+    bool skinned;
+    bool operator==(const DescriptorKey &o) const
+    {
+        return baseView == o.baseView && baseSampler == o.baseSampler && effectView == o.effectView &&
+               effectSampler == o.effectSampler && skinned == o.skinned;
+    }
+};
+
+struct DescriptorKeyHash {
+    size_t operator()(const DescriptorKey &k) const
+    {
+        auto mix = [](uint64_t h, uint64_t v) { return (h ^ v) * 0x100000001b3ull; };
+        uint64_t h = 0xcbf29ce484222325ull;
+        h = mix(h, uint64_t(reinterpret_cast<uintptr_t>(k.baseView)));
+        h = mix(h, uint64_t(reinterpret_cast<uintptr_t>(k.baseSampler)));
+        h = mix(h, uint64_t(reinterpret_cast<uintptr_t>(k.effectView)));
+        h = mix(h, uint64_t(reinterpret_cast<uintptr_t>(k.effectSampler)));
+        h = mix(h, k.skinned);
+        return size_t(h ^ (h >> 29));
+    }
+};
+
 struct PackedGeometry {
     std::vector<unsigned char> bytes;
     std::shared_ptr<const NativeMeshArena::Block> resident;
@@ -88,9 +130,9 @@ struct WorldFrame {
     VkDescriptorPool pool{};
     NativeMeshBuffer mesh;
     VkDeviceSize usedMeshBytes = 0;
-    std::unordered_map<rw::Geometry *, GeometryDraw> geometryThisFrame;
+    std::unordered_map<rw::Geometry *, FrameGeometry> geometryThisFrame;
     std::vector<std::shared_ptr<const NativeMeshArena::Block>> residentUses;
-    std::map<std::tuple<ImageBinding, ImageBinding, bool>, VkDescriptorSet> descriptors;
+    std::unordered_map<DescriptorKey, VkDescriptorSet, DescriptorKeyHash> descriptors;
     std::vector<VkDescriptorSet> descriptorSets;
 };
 
@@ -105,9 +147,12 @@ struct NativeWorld {
     void ApplyViewport(VkCommandBuffer commands, bool inverted);
     void BindPipeline(VkCommandBuffer commands, VkPipeline pipeline);
     void PrewarmPipelines();
-    void StorePipelines() const;
+    void StorePipelines();
+    void SavePipelinesWhenQuiet();
     void Draw(rw::Atomic &atomic);
-    bool UploadGeometry(rw::Geometry &geometry, GeometryDraw &output);
+    bool UploadGeometry(rw::Geometry &geometry, FrameGeometry &output);
+    void BindMeshBuffers(VkCommandBuffer commands, VkBuffer buffer, VkDeviceSize vertexOffset, VkDeviceSize stride,
+                         int32_t &vertexBase);
     void ForgetGeometry(rw::Geometry *geometry);
     void ForgetPackedGeometry(rw::Geometry *geometry);
     bool Stage(const void *source, VkDeviceSize bytes, VkDeviceSize &offset);
@@ -127,6 +172,11 @@ struct NativeWorld {
     std::array<float, 4> cameraFog{};
     bool viewportReady = false;
     VkPipeline boundPipeline = VK_NULL_HANDLE;
+    // Mesh buffers stay bound across atomics. Draws select their vertices
+    // and indices with vertexOffset and firstIndex instead of rebinding.
+    VkBuffer boundIndexBuffer = VK_NULL_HANDLE;
+    VkBuffer boundVertexBuffer = VK_NULL_HANDLE;
+    VkDeviceSize boundVertexRemainder = 0;
     NativeWorldProbeStats stats;
     NativeWorldTrace trace;
     Texture white;
@@ -143,6 +193,9 @@ struct NativeWorld {
     size_t packedBytes = 0;
     std::string profilePath;
     size_t warmedPipelines = 0;
+    std::chrono::steady_clock::time_point lastPipeline{};
+    bool cacheDirty = false;
+    std::future<void> cacheSave;
 };
 
 std::unique_ptr<NativeWorld> world;
@@ -288,6 +341,24 @@ void NativeWorld::InvalidateDrawState()
 {
     viewportReady = false;
     boundPipeline = VK_NULL_HANDLE;
+    boundIndexBuffer = VK_NULL_HANDLE;
+    boundVertexBuffer = VK_NULL_HANDLE;
+}
+
+void NativeWorld::BindMeshBuffers(VkCommandBuffer commands, VkBuffer buffer, VkDeviceSize vertexOffset,
+                                  VkDeviceSize stride, int32_t &vertexBase)
+{
+    const VkDeviceSize remainder = vertexOffset % stride;
+    if (boundVertexBuffer != buffer || boundVertexRemainder != remainder) {
+        vkCmdBindVertexBuffers(commands, 0, 1, &buffer, &remainder);
+        boundVertexBuffer = buffer;
+        boundVertexRemainder = remainder;
+    }
+    if (boundIndexBuffer != buffer) {
+        vkCmdBindIndexBuffer(commands, buffer, 0, VK_INDEX_TYPE_UINT16);
+        boundIndexBuffer = buffer;
+    }
+    vertexBase = int32_t(vertexOffset / stride);
 }
 
 void NativeWorld::ApplyViewport(VkCommandBuffer commands, bool inverted)
@@ -363,9 +434,8 @@ bool NativeWorld::Open()
     VkPipelineLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
     layoutInfo.setLayoutCount = 1;
     layoutInfo.pSetLayouts = &setLayout;
-    VkPipelineCacheCreateInfo cacheInfo{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
     if (vkCreatePipelineLayout(device, &layoutInfo, nullptr, &layout) != VK_SUCCESS ||
-        vkCreatePipelineCache(device, &cacheInfo, nullptr, &cache) != VK_SUCCESS)
+        (cache = SharedPipelineCache::Get().Handle(device, physical)) == VK_NULL_HANDLE)
         return false;
     const char *directory = std::getenv("RE3_VK_SHADER_DIR");
     const std::string root = directory && *directory ? directory : RE3_VK_SHADER_DIR;
@@ -387,8 +457,10 @@ bool NativeWorld::Open()
             return false;
         frames.push_back(std::move(slot));
     }
+    // Resident geometry avoids copying every cached mesh into the frame
+    // staging buffer. RE3_VK_STATIC_GEOMETRY=0 restores the staging path.
     const char *staticGeometry = std::getenv("RE3_VK_STATIC_GEOMETRY");
-    if (staticGeometry && std::strcmp(staticGeometry, "1") == 0) {
+    if (!staticGeometry || std::strcmp(staticGeometry, "0") != 0) {
         auto arena = std::make_unique<NativeMeshArena>();
         if (arena->Open(physical, device, ResidentCapacity))
             residentArena = std::move(arena);
@@ -432,13 +504,15 @@ NativeWorld::~NativeWorld()
 {
     const auto device = panel.Device();
     vkDeviceWaitIdle(device);
+    if (cacheSave.valid())
+        cacheSave.wait();
     StorePipelines();
+    SharedPipelineCache::Get().Save();
     for (const auto &entry : pipelines)
         vkDestroyPipeline(device, entry.second, nullptr);
     for (const auto &pair : shaders)
         for (const auto module : pair)
             vkDestroyShaderModule(device, module, nullptr);
-    vkDestroyPipelineCache(device, cache, nullptr);
     vkDestroyPipelineLayout(device, layout, nullptr);
     frames.clear();
     vkDestroyDescriptorSetLayout(device, setLayout, nullptr);
@@ -475,7 +549,7 @@ void NativeWorld::PrewarmPipelines()
         std::fprintf(stderr, "Native Vulkan world: prewarmed %zu pipelines\n", warmedPipelines);
 }
 
-void NativeWorld::StorePipelines() const
+void NativeWorld::StorePipelines()
 {
     if (profilePath.empty() || pipelines.size() == warmedPipelines)
         return;
@@ -490,10 +564,26 @@ void NativeWorld::StorePipelines() const
     }
     if (!SaveNativePipelineProfile(profilePath, profile))
         std::fprintf(stderr, "Native Vulkan world: couldn't save pipeline profile '%s'\n", profilePath.c_str());
+    else
+        warmedPipelines = pipelines.size();
+}
+
+// Handhelds are often switched off without leaving the game. Keep what was
+// compiled a few seconds after the last new pipeline, off the game thread.
+void NativeWorld::SavePipelinesWhenQuiet()
+{
+    if (!cacheDirty || std::chrono::steady_clock::now() - lastPipeline < std::chrono::seconds(8))
+        return;
+    if (cacheSave.valid() && cacheSave.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+        return;
+    cacheDirty = false;
+    StorePipelines();
+    cacheSave = std::async(std::launch::async, [] { SharedPipelineCache::Get().Save(); });
 }
 
 void NativeWorld::BeginFrame()
 {
+    SavePipelinesWhenQuiet();
     stats = {};
     trace.BeginFrame();
     InvalidateDrawState();
@@ -527,6 +617,21 @@ void NativeWorld::ForgetPackedGeometry(rw::Geometry *geometry)
     const auto found = packedGeometry.find(geometry);
     if (found == packedGeometry.end())
         return;
+    if (frame) {
+        // A draw recorded earlier in this frame may still refer to the
+        // cached layout. Keep an absolute copy for the rest of the frame.
+        const auto used = frame->geometryThisFrame.find(geometry);
+        if (used != frame->geometryThisFrame.end() && used->second.packed == &found->second.draw) {
+            auto &entry = used->second;
+            entry.owned = found->second.draw;
+            for (auto &mesh : entry.owned.meshes) {
+                mesh.vertexOffset += entry.base;
+                mesh.indexOffset += entry.base;
+            }
+            entry.packed = nullptr;
+            entry.base = 0;
+        }
+    }
     packedBytes -= found->second.accountedBytes;
     packedAge.erase(found->second.age);
     packedGeometry.erase(found);
@@ -539,7 +644,7 @@ void NativeWorld::ForgetGeometry(rw::Geometry *geometry)
         slot->geometryThisFrame.erase(geometry);
 }
 
-bool NativeWorld::UploadGeometry(rw::Geometry &geometry, GeometryDraw &output)
+bool NativeWorld::UploadGeometry(rw::Geometry &geometry, FrameGeometry &frameOutput)
 {
     NativeWorldTrace::Scope time(trace, NativeWorldTrace::Geometry);
     if (geometry.flags & rw::Geometry::NATIVE || geometry.numVertices <= 0 ||
@@ -563,12 +668,9 @@ bool NativeWorld::UploadGeometry(rw::Geometry &geometry, GeometryDraw &output)
                 return false;
             }
             packedAge.splice(packedAge.end(), packedAge, entry.age);
-            output = entry.draw;
-            output.buffer = entry.resident ? residentArena->Handle() : frame->mesh.Handle();
-            for (auto &mesh : output.meshes) {
-                mesh.vertexOffset += base;
-                mesh.indexOffset += base;
-            }
+            frameOutput.packed = &entry.draw;
+            frameOutput.base = base;
+            frameOutput.buffer = entry.resident ? residentArena->Handle() : frame->mesh.Handle();
             trace.PackedHit(entry.resident != nullptr);
             return true;
         }
@@ -582,7 +684,12 @@ bool NativeWorld::UploadGeometry(rw::Geometry &geometry, GeometryDraw &output)
         return false;
     const auto base = offset;
     auto *meshData = frame->mesh.Data();
+    frameOutput.packed = nullptr;
+    frameOutput.base = 0;
+    auto &output = frameOutput.owned;
+    output.meshes.clear();
     output.buffer = frame->mesh.Handle();
+    frameOutput.buffer = output.buffer;
     const auto &morph = geometry.morphTargets[0];
     const auto baseVertex = [&](uint32_t i) {
         WorldVertex value;
@@ -704,8 +811,7 @@ bool NativeWorld::UploadGeometry(rw::Geometry &geometry, GeometryDraw &output)
 VkDescriptorSet NativeWorld::Descriptor(const VkDescriptorImageInfo &base, const VkDescriptorImageInfo &effect, bool skinned)
 {
     NativeWorldTrace::Scope time(trace, NativeWorldTrace::Descriptor);
-    const auto key = std::make_tuple(ImageBinding{base.imageView, base.sampler},
-                                    ImageBinding{effect.imageView, effect.sampler}, skinned);
+    const DescriptorKey key{base.imageView, base.sampler, effect.imageView, effect.sampler, skinned};
     auto it = frame->descriptors.find(key);
     if (it != frame->descriptors.end())
         return it->second;
@@ -756,6 +862,8 @@ VkPipeline NativeWorld::Pipeline(Shader shader, const WorldPipelineState &state)
                             input, state, &pipeline) != VK_SUCCESS)
         return VK_NULL_HANDLE;
     pipelines.emplace(key, pipeline);
+    cacheDirty = true;
+    lastPipeline = std::chrono::steady_clock::now();
     return pipeline;
 }
 
@@ -818,8 +926,10 @@ bool NativeWorld::DrawImmediate(rw::Camera &camera, const std::array<float, 16> 
     BindPipeline(commands, pipeline);
     vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &set, 1, &offset);
     vkCmdBindVertexBuffers(commands, 0, 1, &meshBuffer, &vertexOffset);
+    boundVertexBuffer = VK_NULL_HANDLE;
     if (indices) {
         vkCmdBindIndexBuffer(commands, meshBuffer, indexOffset, VK_INDEX_TYPE_UINT16);
+        boundIndexBuffer = VK_NULL_HANDLE;
         vkCmdDrawIndexed(commands, indexCount, 1, 0, 0, 0);
     } else {
         vkCmdDraw(commands, vertexCount, 1, 0, 0);
@@ -840,12 +950,16 @@ void NativeWorld::Draw(rw::Atomic &atomic)
         geometryIt = frame->geometryThisFrame.end();
     }
     if (geometryIt == frame->geometryThisFrame.end()) {
-        GeometryDraw uploaded;
-        if (!UploadGeometry(geometry, uploaded))
+        geometryIt = frame->geometryThisFrame.emplace(&geometry, FrameGeometry{}).first;
+        if (!UploadGeometry(geometry, geometryIt->second)) {
+            frame->geometryThisFrame.erase(geometryIt);
             return;
-        geometryIt = frame->geometryThisFrame.emplace(&geometry, std::move(uploaded)).first;
+        }
     }
-    const auto &draw = geometryIt->second;
+    const auto &frameGeometry = geometryIt->second;
+    const auto &draw = frameGeometry.Draw();
+    const VkBuffer drawBuffer = frameGeometry.buffer;
+    const VkDeviceSize drawBase = frameGeometry.base;
     VehicleUniforms data;
     auto &common = data.common;
     SetCameraUniforms(common);
@@ -926,13 +1040,11 @@ void NativeWorld::Draw(rw::Atomic &atomic)
     const auto gsRef = rw::GetRenderState(rw::GSALPHATESTREF) / 255.0f;
     const auto commands = panel.Commands();
     ApplyViewport(commands, inverted);
-    // Meshes of the same geometry usually share their vertex binding.
-    VkDeviceSize boundVertices = VK_WHOLE_SIZE;
-    const auto bindVertices = [&](VkDeviceSize offset) {
-        if (boundVertices != offset) {
-            vkCmdBindVertexBuffers(commands, 0, 1, &draw.buffer, &offset);
-            boundVertices = offset;
-        }
+    const VkDeviceSize vertexStride = skinned ? sizeof(SkinVertex) : sizeof(WorldVertex);
+    int32_t vertexBase = 0;
+    const auto bindMesh = [&](const MeshDraw &mesh) {
+        BindMeshBuffers(commands, drawBuffer, drawBase + mesh.vertexOffset, vertexStride, vertexBase);
+        return uint32_t((drawBase + mesh.indexOffset) / sizeof(uint16_t));
     };
     std::optional<LightmappedWorldUniforms> lightmapData;
     if (shader == LightmappedWorld)
@@ -998,10 +1110,10 @@ void NativeWorld::Draw(rw::Atomic &atomic)
         const auto set = Descriptor(base, effect, skinned);
         if (!set)
             continue;
+        uint32_t firstIndex;
         {
             NativeWorldTrace::Scope record(trace, NativeWorldTrace::Record);
-            bindVertices(mesh.vertexOffset);
-            vkCmdBindIndexBuffer(commands, draw.buffer, mesh.indexOffset, VK_INDEX_TYPE_UINT16);
+            firstIndex = bindMesh(mesh);
         }
         if (skinned) {
             auto &skinData = skinnedData->skinned;
@@ -1044,7 +1156,7 @@ void NativeWorld::Draw(rw::Atomic &atomic)
             NativeWorldTrace::Scope record(trace, NativeWorldTrace::Record);
             BindPipeline(commands, pipeline);
             vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &set, 1, &offset);
-            vkCmdDrawIndexed(commands, mesh.count, 1, 0, 0, 0);
+            vkCmdDrawIndexed(commands, mesh.count, 1, firstIndex, vertexBase, 0);
             ++stats.meshDraws;
             stats.texturedDraws += textured;
             stats.skinnedDraws += skinned;
@@ -1080,10 +1192,9 @@ void NativeWorld::Draw(rw::Atomic &atomic)
             if (!set)
                 continue;
             NativeWorldTrace::Scope record(trace, NativeWorldTrace::Record);
-            bindVertices(mesh.vertexOffset);
-            vkCmdBindIndexBuffer(commands, draw.buffer, mesh.indexOffset, VK_INDEX_TYPE_UINT16);
+            const auto firstIndex = bindMesh(mesh);
             vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &set, 1, &offset);
-            vkCmdDrawIndexed(commands, mesh.count, 1, 0, 0, 0);
+            vkCmdDrawIndexed(commands, mesh.count, 1, firstIndex, vertexBase, 0);
             ++stats.meshDraws;
             ++stats.texturedDraws;
         }

@@ -4937,6 +4937,21 @@ CPed::DuckAndCover(void)
 				duckPos = duckAtLeftSide;
 			else
 				duckPos = duckAtRightSide;
+#ifdef SILENTPATCH_FIXES
+			// PS2 cover position (the PC one is VC's): behind the front wheels, away from the threat
+			if (foundVeh->IsCar()) {
+				CVector lfWheelPos, rfWheelPos;
+				foundVeh->GetComponentWorldPosition(CAR_WHEEL_RF, rfWheelPos);
+				foundVeh->GetComponentWorldPosition(CAR_WHEEL_LF, lfWheelPos);
+				CVector wheelMid = (lfWheelPos + rfWheelPos) * 0.5f;
+				CVector duckDir = m_pedInObjective->GetPosition() - wheelMid;
+				duckDir.z = 0.0f;
+				if (duckDir.MagnitudeSqr() > 0.0001f) {
+					duckDir.Normalise();
+					duckPos = wheelMid - duckDir * 1.5f;
+				}
+			}
+#endif
 
 			if (CWorld::TestSphereAgainstWorld(duckPos, 0.5f, nil, true, true, true, false, false, false)
 				&& CWorld::GetIsLineOfSightClear(GetPosition(), duckPos, 1, 0, 0, 1, 0, 0, 0)) {

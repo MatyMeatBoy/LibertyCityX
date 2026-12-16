@@ -7,7 +7,9 @@
 #include <cstdlib>
 #endif
 
+#include <chrono>
 #include "main.h"
+#include "skeleton.h"
 #include "Lights.h"
 #include "ModelInfo.h"
 #include "Treadable.h"
@@ -89,6 +91,65 @@ CVector CRenderer::ms_vecCameraPosition;
 CVehicle *CRenderer::m_pFirstPersonVehicle;
 bool CRenderer::m_loadingPriority;
 float CRenderer::ms_lodDistScale = 1.2f;
+int8 CRenderer::ms_bAdaptiveLod = true;
+static float gAdaptiveLod = 0.0f;	// 0: start from the slider
+
+float
+CRenderer::GetLodDistScale()
+{
+	if(!ms_bAdaptiveLod || gAdaptiveLod == 0.0f)
+		return ms_lodDistScale;
+	return Min(gAdaptiveLod, ms_lodDistScale);
+}
+
+// Called once per frame. Shortens the draw distance quickly when the frame
+// rate drops under the display cap and recovers slowly, so that the limit
+// doesn't swing back and forth.
+void
+CRenderer::UpdateAdaptiveLod(bool adjust)
+{
+	static std::chrono::steady_clock::time_point last;
+	static float sum = 0.0f, calm = 0.0f;
+	static int frames = 0;
+	const auto now = std::chrono::steady_clock::now();
+	const float ms = std::chrono::duration<float, std::milli>(now - last).count();
+	last = now;
+	if(!ms_bAdaptiveLod){
+		gAdaptiveLod = 0.0f;
+		return;
+	}
+	// Loads, pauses and cutscenes say nothing about the cost of the scene.
+	if(!adjust || ms > 100.0f){
+		sum = 0.0f;
+		frames = 0;
+		return;
+	}
+	sum += ms;
+	frames++;
+	if(sum < 250.0f)
+		return;
+	const float average = sum / frames;
+	const float period = 1000.0f / Max(RsGlobal.maxFPS, 30);
+	// The PS2 release had no multiplier, so 1.0 is its draw distance.
+	static const float minimum = [] {
+		const char *setting = getenv("RE3_ADAPTIVE_LOD_MIN");
+		const float value = setting ? (float)atof(setting) : 1.0f;
+		return value >= 0.5f && value <= 1.8f ? value : 1.0f;
+	}();
+	const float floor = Min(minimum, ms_lodDistScale);
+	float scale = gAdaptiveLod == 0.0f ? ms_lodDistScale : Min(gAdaptiveLod, ms_lodDistScale);
+	if(average > period * 1.08f){
+		scale -= average > period * 1.35f ? 0.08f : 0.04f;
+		calm = 0.0f;
+	}else if(average < period * 1.03f){
+		calm += sum;
+		if(calm >= 1500.0f)
+			scale += 0.02f;
+	}
+	gAdaptiveLod = Clamp(scale, floor, ms_lodDistScale);
+	sum = 0.0f;
+	frames = 0;
+}
 
 // unused
 BlockedRange CRenderer::aBlockedRanges[16];

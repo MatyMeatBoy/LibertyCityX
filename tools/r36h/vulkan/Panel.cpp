@@ -15,6 +15,9 @@
 #include <limits>
 #include <string>
 
+#include "PipelineCache.h"
+#include "CommandRecorder.h" // last: redirects vkCmd*
+
 namespace re3::vulkan {
 namespace {
 
@@ -249,6 +252,7 @@ Panel::~Panel()
                 vkDestroyImageView(device, view, nullptr);
         if (swapchain)
             vkDestroySwapchainKHR(device, swapchain, nullptr);
+        SharedPipelineCache::Get().Close();
         vkDestroyDevice(device, nullptr);
     }
     if (surface)

@@ -37,6 +37,9 @@
 #include "Wanted.h"
 #include "Weather.h"
 #include "Zones.h"
+#ifdef SILENTPATCH_FIXES
+#include "TxdStore.h"
+#endif
 
 uint8 CTheScripts::ScriptSpace[SIZE_SCRIPT_SPACE];
 CRunningScript CTheScripts::ScriptsArray[MAX_NUM_SCRIPTS];
@@ -189,6 +192,19 @@ void CMissionCleanup::Process()
 	CTheScripts::StoreVehicleWasRandom = true;
 	CTheScripts::UpsideDownCars.Init();
 	CTheScripts::StuckCars.Init();
+#ifdef SILENTPATCH_FIXES
+	// range multipliers set by the mission go back to normal
+	CPed::nEnterCarRangeMultiplier = 1.0f;
+	CPed::nThreatReactionRangeMultiplier = 1.0f;
+	// clear script sprites on mission cleanup, like in VC
+	for (int i = 0; i < ARRAY_SIZE(CTheScripts::ScriptSprites); i++)
+		CTheScripts::ScriptSprites[i].Delete();
+	{
+		int scriptTxdSlot = CTxdStore::FindTxdSlot("script");
+		if (scriptTxdSlot != -1)
+			CTxdStore::RemoveTxd(scriptTxdSlot);
+	}
+#endif
 	for (int i = 0; i < MAX_CLEANUP; i++){
 		if (m_sEntities[i].type == CLEANUP_UNUSED)
 			continue;
@@ -514,6 +530,11 @@ int CTheScripts::OpenScript()
 
 void CTheScripts::Init()
 {
+#ifdef SILENTPATCH_FIXES
+	// new game / loaded save: reset SET_*_RANGE_MULTIPLIER
+	CPed::nEnterCarRangeMultiplier = 1.0f;
+	CPed::nThreatReactionRangeMultiplier = 1.0f;
+#endif
 	for (int i = 0; i < SIZE_SCRIPT_SPACE; i++)
 		ScriptSpace[i] = 0;
 	pActiveScripts = pIdleScripts = nil;

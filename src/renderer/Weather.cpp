@@ -2,6 +2,18 @@
 
 #include "Weather.h"
 
+#ifdef __linux__
+// Diagnostic mask to isolate rain costs on the handheld:
+// 1 2D raindrops, 2 screen droplets, 4 rain streaks, 8 splashes.
+static int RainDiagnosticMask()
+{
+	static const int mask = getenv("RE3_RAIN_DIAG") ? atoi(getenv("RE3_RAIN_DIAG")) : 0;
+	return mask;
+}
+#else
+static int RainDiagnosticMask() { return 0; }
+#endif
+
 #include "Camera.h"
 #include "Clock.h"
 #include "CutsceneMgr.h"
@@ -264,7 +276,21 @@ void CWeather::Update(void)
 	else
 		Rainbow = 0.0f;
 	Wind = InterpolationValue * Windyness[NewWeatherType] + (1.0f - InterpolationValue) * Windyness[OldWeatherType];
+#ifdef FIX_HIGH_FPS_RAIN
+	// AddRain spawns a fixed batch per call and the drops live for a fixed
+	// time, so calling it every frame multiplied the rain density (and its
+	// overdraw) with the frame rate. Spawn on the game's 30 Hz cadence.
+	static float rainSpawnSeconds = 0.0f;
+	rainSpawnSeconds += CTimer::GetTimeStepInSeconds();
+	if (rainSpawnSeconds > 2.0f / 30.0f)
+		rainSpawnSeconds = 2.0f / 30.0f;
+	while (rainSpawnSeconds >= 1.0f / 30.0f) {
+		rainSpawnSeconds -= 1.0f / 30.0f;
+		AddRain();
+	}
+#else
 	AddRain();
+#endif
 }
 
 void CWeather::ForceWeather(int16 weather)
@@ -460,7 +486,7 @@ void RenderOneRainStreak(CVector pos, CVector unused, int intensity, bool scale,
 
 void CWeather::RenderRainStreaks(void)
 {
-	if (CTimer::GetIsCodePaused())
+	if (CTimer::GetIsCodePaused() || (RainDiagnosticMask() & 4) || CParticle::IsRainBufferReady())
 		return;
 	int base_intensity = (64.0f - CTimeCycle::GetFogReduction()) / 64.0f * int(255 * Rain);
 	if (base_intensity == 0)
@@ -491,7 +517,12 @@ void CWeather::RenderRainStreaks(void)
 #endif
 			}
 		}
+#ifdef FIX_HIGH_FPS_RAIN
+		// 1/16 per 30 Hz step originally; keep the same rate per second.
+		else if (CGeneral::GetRandomNumber() / float(MYRAND_MAX + 1) < Min(1.0f, CTimer::GetTimeStepInSeconds() * 30.0f) / 16.0f){
+#else
 		else if ((CGeneral::GetRandomNumber() & 0xF00) == 0){
+#endif
 			// 1/16 probability
 			Streaks[i].direction = CVector(4.0f, 4.0f, -4.0f);
 			Streaks[i].position = 6.0f * TheCamera.GetForward() + TheCamera.GetPosition() + CVector(-1.8f * Streaks[i].direction.x, -1.8f * Streaks[i].direction.y, 8.0f);

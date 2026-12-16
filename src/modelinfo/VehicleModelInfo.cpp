@@ -72,6 +72,9 @@ RwObjectNameIdAssocation carIds[] = {
 	{ "ped_backseat",	CAR_POS_BACKSEAT,	VEHICLE_FLAG_POS | CLUMP_FLAG_NO_HIERID },
 	{ "headlights",		CAR_POS_HEADLIGHTS,	VEHICLE_FLAG_POS | CLUMP_FLAG_NO_HIERID },
 	{ "taillights",		CAR_POS_TAILLIGHTS,	VEHICLE_FLAG_POS | CLUMP_FLAG_NO_HIERID },
+#ifdef SILENTPATCH_FIXES
+	{ "brakelights",	CAR_POS_BRAKELIGHTS,	VEHICLE_FLAG_POS | CLUMP_FLAG_NO_HIERID },
+#endif
 	{ "exhaust",		CAR_POS_EXHAUST,	VEHICLE_FLAG_POS | CLUMP_FLAG_NO_HIERID },
 	{ "extra1",		0, VEHICLE_FLAG_DRAWLAST | VEHICLE_FLAG_COMP | CLUMP_FLAG_NO_HIERID },
 	{ "extra2",		0, VEHICLE_FLAG_DRAWLAST | VEHICLE_FLAG_COMP | CLUMP_FLAG_NO_HIERID },
@@ -1044,6 +1047,17 @@ CVehicleModelInfo::SetEnvironmentMap(void)
 			for(i = 0; i < wheelmi->m_numAtomics; i++)
 				SetEnvironmentMapCB(wheelmi->m_atomics[i], m_envMap);
 		}
+#ifdef SILENTPATCH_FIXES
+		// extras get the environment map too (Stinger's metallic roof); Stallion's roof is
+		// leather but its extras are flagged specular, so it's excluded like in SilentPatch
+		if(CGeneral::faststricmp(GetModelName(), "stallion") != 0)
+			for(i = 0; i < m_numComps; i++){
+				SetEnvironmentMapCB(m_comps[i], m_envMap);
+#ifdef EXTENDED_PIPELINES
+				CustomPipes::AttachVehiclePipe((rw::Atomic*)m_comps[i]);
+#endif
+			}
+#endif
 	}
 
 #ifdef EXTENDED_PIPELINES

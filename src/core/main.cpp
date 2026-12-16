@@ -1701,14 +1701,28 @@ Idle(void *arg)
 		RwCameraSetFogDistance(Scene.camera, CTimeCycle::GetFogStart());
 #endif
 
+		{
+#ifdef __linux__
+			FrameProbe::Section phase(FrameProbe::Phase::Effects);
+#endif
+			CParticle::RenderRainBuffer();
+		}
+		{
+		bool started;
+		{
+#ifdef __linux__
+			FrameProbe::Section phase(FrameProbe::Phase::FrameBegin);
+#endif
 		if(CWeather::LightningFlash && !CCullZones::CamNoRain()){
-			if(!DoRWStuffStartOfFrame_Horizon(255, 255, 255, 255, 255, 255, 255))
-				goto popret;
+			started = DoRWStuffStartOfFrame_Horizon(255, 255, 255, 255, 255, 255, 255);
 		}else{
-			if(!DoRWStuffStartOfFrame_Horizon(CTimeCycle::GetSkyTopRed(), CTimeCycle::GetSkyTopGreen(), CTimeCycle::GetSkyTopBlue(),
+			started = DoRWStuffStartOfFrame_Horizon(CTimeCycle::GetSkyTopRed(), CTimeCycle::GetSkyTopGreen(), CTimeCycle::GetSkyTopBlue(),
 						CTimeCycle::GetSkyBottomRed(), CTimeCycle::GetSkyBottomGreen(), CTimeCycle::GetSkyBottomBlue(),
-						255))
-				goto popret;
+						255);
+		}
+		}
+		if(!started)
+			goto popret;
 		}
 
 		DefinedState();
@@ -1731,6 +1745,10 @@ Idle(void *arg)
 		CustomPipes::EnvMapRender();
 #endif
 
+		{
+#ifdef __linux__
+		FrameProbe::Section phase(FrameProbe::Phase::Effects);
+#endif
 		RenderDebugShit();
 		RenderEffects();
 
@@ -1740,16 +1758,33 @@ Idle(void *arg)
 
 #ifdef SCREEN_DROPLETS
 		ScreenDroplets::Process();
+#ifndef RE3_NATIVE_VULKAN
 		ScreenDroplets::Render();
 #endif
+#endif
+		}
 
+		{
+#ifdef __linux__
+		FrameProbe::Section phase(FrameProbe::Phase::PostFx);
+#endif
 		tbStartTimer(0, "RenderMotionBlur");
 		TheCamera.RenderMotionBlur();
 		tbEndTimer("RenderMotionBlur");
+#if defined(SCREEN_DROPLETS) && defined(RE3_NATIVE_VULKAN)
+		// Drops refract a finished frame that already has the colour filter.
+		ScreenDroplets::Render();
+#endif
+		}
 
+		{
+#ifdef __linux__
+		FrameProbe::Section phase(FrameProbe::Phase::Hud);
+#endif
 		tbStartTimer(0, "Render2dStuff");
 		Render2dStuff();
 		tbEndTimer("Render2dStuff");
+		}
 	}else{
 #ifdef ASPECT_RATIO_SCALE
 		CameraSize(Scene.camera, nil, SCREEN_VIEWWINDOW, SCREEN_ASPECT_RATIO);

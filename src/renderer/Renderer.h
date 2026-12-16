@@ -65,6 +65,10 @@ class CRenderer
 	static BlockedRange *pEmptyBlockedRanges;
 public:
 	static float ms_lodDistScale;
+	// Adaptive draw distance: the slider is the upper bound.
+	static int8 ms_bAdaptiveLod;
+	static void UpdateAdaptiveLod(bool adjust);
+	static float GetLodDistScale();
 	static bool m_loadingPriority;
 
 	static void Init(void);

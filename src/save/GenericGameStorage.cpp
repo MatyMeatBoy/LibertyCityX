@@ -110,7 +110,7 @@ GenericSave(int file)
 	
 	wchar *lastMissionPassed;
 	wchar suffix[6];
-	wchar saveName[24];
+	wchar saveName[24] = {};
 	SYSTEMTIME saveTime;
 	CPad *currPad;
 
@@ -237,16 +237,13 @@ GenericSave(int file)
 		}
 	}
 	
-	// Write checksum and close
-	CFileMgr::Write(file, (const char *) &CheckSum, sizeof(CheckSum));
-	if (CFileMgr::GetErrorReadWrite(file)) {
+	// The caller owns the file and checks the close result.
+	if (CFileMgr::Write(file, (const char *)&CheckSum, sizeof(CheckSum)) != sizeof(CheckSum) ||
+	    CFileMgr::GetErrorReadWrite(file)) {
 		PcSaveHelper.nErrorCode = SAVESTATUS_ERR_SAVE_WRITE;
-		if (!CloseFile(file))
-			PcSaveHelper.nErrorCode = SAVESTATUS_ERR_SAVE_CLOSE;
-
 		return false;
 	}
-	
+
 	return true;
 }
 

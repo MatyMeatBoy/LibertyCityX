@@ -8,6 +8,9 @@
 #pragma comment( lib, "Xinput.lib" )
 #endif
 #endif
+#include <cstdlib>
+#include <cstdio>
+#include "skeleton.h"
 #include "platform.h"
 #include "crossplatform.h"
 #include "Renderer.h"
@@ -35,6 +38,19 @@
 #ifdef PC_MENU
 
 #ifdef CUSTOM_FRONTEND_OPTIONS
+
+static void
+OpenPortMasterModManager(int8 action)
+{
+	if (action != FEOPTION_ACTION_SELECT)
+		return;
+	const char *request = std::getenv("RE3_MOD_MENU_REQUEST");
+	if (!request || !*request)
+		return;
+	FILE *marker = std::fopen(request, "w");
+	if (marker && std::fclose(marker) == 0)
+		RsEventHandler(rsQUITAPP, nil);
+}
 
 #if defined(IMPROVED_VIDEOMODE) && !defined(GTA_HANDHELD)
 	#define VIDEOMODE_SELECTOR MENUACTION_CFO_SELECT, "FEM_SCF", { new CCFOSelect((int8*)&FrontEndMenuManager.m_nPrefsWindowed, "VideoMode", "Windowed", screenModes, 2, true, ScreenModeAfterChange, true) },
@@ -164,6 +180,7 @@ void RestoreDefDisplay(int8 action) {
 		CMenuManager::m_PrefsBrightness = 256;
 		CMenuManager::m_PrefsLOD = 1.2f;
 		CRenderer::ms_lodDistScale = 1.2f;
+		CRenderer::ms_bAdaptiveLod = true;
 		CMenuManager::m_PrefsShowSubtitles = true;
 		FrontEndMenuManager.SaveSettings();
 	#endif
@@ -452,6 +469,7 @@ CMenuScreenCustom aScreens[MENUPAGES] = {
 	{ "FET_DIS", MENUPAGE_OPTIONS, MENUPAGE_OPTIONS, nil, nil,
 		MENUACTION_BRIGHTNESS,	"FED_BRI", { nil, SAVESLOT_NONE, MENUPAGE_DISPLAY_SETTINGS },
 		MENUACTION_DRAWDIST,	"FEM_LOD", { nil, SAVESLOT_NONE, MENUPAGE_DISPLAY_SETTINGS },
+		MENUACTION_CFO_SELECT,	"FEM_ADD", { new CCFOSelect(&CRenderer::ms_bAdaptiveLod, "Display", "AdaptiveDrawDistance", off_on, 2, false) },
 		DENSITY_SLIDERS
 		MENUACTION_FRAMESYNC,	"FEM_VSC", { nil, SAVESLOT_NONE, MENUPAGE_DISPLAY_SETTINGS },
 		MENUACTION_FRAMELIMIT,	"FEM_FRM", { nil, SAVESLOT_NONE, MENUPAGE_DISPLAY_SETTINGS },
@@ -477,6 +495,7 @@ CMenuScreenCustom aScreens[MENUPAGES] = {
 	{ "FET_DIS", MENUPAGE_OPTIONS, MENUPAGE_OPTIONS, nil, nil,
 		MENUACTION_BRIGHTNESS,	"FED_BRI", { nil, SAVESLOT_NONE, MENUPAGE_DISPLAY_SETTINGS },
 		MENUACTION_DRAWDIST,	"FEM_LOD", { nil, SAVESLOT_NONE, MENUPAGE_DISPLAY_SETTINGS },
+		MENUACTION_CFO_SELECT,	"FEM_ADD", { new CCFOSelect(&CRenderer::ms_bAdaptiveLod, "Display", "AdaptiveDrawDistance", off_on, 2, false) },
 		DENSITY_SLIDERS
 		CUTSCENE_BORDERS_TOGGLE
 		FREE_CAM_TOGGLE
@@ -825,6 +844,7 @@ CMenuScreenCustom aScreens[MENUPAGES] = {
    { "FEM_MM", MENUPAGE_DISABLED, MENUPAGE_DISABLED, nil, nil,
 		 MENUACTION_CHANGEMENU,	"FEN_STA",	{ nil, SAVESLOT_NONE,	MENUPAGE_NEW_GAME },
 		 MENUACTION_CHANGEMENU,	"FET_OPT",	{ nil, SAVESLOT_NONE,	MENUPAGE_OPTIONS },
+		 MENUACTION_CFO_DYNAMIC, "FEM_MOD", { new CCFODynamic(nil, nil, nil, nil, OpenPortMasterModManager) },
 		 MENUACTION_CHANGEMENU,	"FEM_QT",	{ nil, SAVESLOT_NONE,	MENUPAGE_EXIT },
    },
 

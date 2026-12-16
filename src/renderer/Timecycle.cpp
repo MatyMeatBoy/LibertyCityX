@@ -107,13 +107,8 @@ float CTimeCycle::m_fShadowDisplacementX[16];
 float CTimeCycle::m_fShadowDisplacementY[16];
 
 
-void
-CTimeCycle::Initialise(void)
-{
-	int w, h;
-	int li, bi;
-	char line[1040];
-
+namespace {
+struct TimecycleRow {
 	int ambR, ambG, ambB;
 	int dirR, dirG, dirB;
 	int skyTopR, skyTopG, skyTopB;
@@ -127,90 +122,110 @@ CTimeCycle::Initialise(void)
 	int fluffyTopR, fluffyTopG, fluffyTopB;
 	int fluffyBotR, fluffyBotG, fluffyBotB;
 	float blurR, blurG, blurB, blurA;
+};
 
-	debug("Intialising CTimeCycle...\n");
+bool ReadTimecycleRow(int fd, TimecycleRow &row)
+{
+	char line[1040];
+	while (fd && CFileMgr::ReadLine(fd, line, sizeof(line))) {
+		const size_t length = strlen(line);
+		if (length == sizeof(line) - 1 && line[length - 1] != '\n')
+			return false;
+		const size_t first = strspn(line, " \t\r\n");
+		if (line[first] == '/' || line[first] == 0)
+			continue;
+		return sscanf(&line[first], "%d %d %d  %d %d %d  %d %d %d  %d %d %d "
+		             "%d %d %d  %d %d %d  %f %f %f %d %d %d %f %f %f "
+		             "%d %d %d  %d %d %d  %d %d %d  %f %f %f %f",
+			&row.ambR, &row.ambG, &row.ambB,
+			 &row.dirR, &row.dirG, &row.dirB,
+			 &row.skyTopR, &row.skyTopG, &row.skyTopB,
+			 &row.skyBotR, &row.skyBotG, &row.skyBotB,
+			&row.sunCoreR, &row.sunCoreG, &row.sunCoreB,
+			 &row.sunCoronaR, &row.sunCoronaG, &row.sunCoronaB,
+			 &row.sunSz, &row.sprSz, &row.sprBght,
+			 &row.shad, &row.lightShad, &row.treeShad,
+			 &row.farClp, &row.fogSt, &row.lightGnd,
+			&row.cloudR, &row.cloudG, &row.cloudB,
+			 &row.fluffyTopR, &row.fluffyTopG, &row.fluffyTopB,
+			 &row.fluffyBotR, &row.fluffyBotG, &row.fluffyBotB,
+			 &row.blurR, &row.blurG, &row.blurB, &row.blurA) == 40;
+	}
+	return false;
+}
+}
 
+void
+CTimeCycle::Initialise(void)
+{
 	CFileMgr::SetDir("DATA");
-	CFileMgr::LoadFile("TIMECYC.DAT", work_buff, sizeof(work_buff), "rb");
+	const int opened = CFileMgr::OpenFile("TIMECYC.DAT", "r");
 	CFileMgr::SetDir("");
 
-	line[0] = '\0';
-	bi = 0;
-	for(w = 0; w < NUMWEATHERS; w++)
-		for(h = 0; h < NUMHOURS; h++){
-			li = 0;
-			while(work_buff[bi] == '/'){
-				while(work_buff[bi] != '\n')
-					bi++;
-				bi++;
+	int fd = opened;
+	TimecycleRow row{};
+	row.ambR = row.ambG = row.ambB = 80;
+	row.dirR = row.dirG = row.dirB = 100;
+	row.farClp = 500.0f;
+	row.fogSt = 400.0f;
+	for (int w = 0; w < NUMWEATHERS; ++w)
+		for (int h = 0; h < NUMHOURS; ++h) {
+			if (fd) {
+				TimecycleRow parsed{};
+				if (ReadTimecycleRow(fd, parsed))
+					row = parsed;
+				else {
+					debug("TIMECYC.DAT incomplete at weather %d hour %d; using the last valid lighting row\n", w, h);
+					fd = 0;
+				}
 			}
-			while(work_buff[bi] != '\n')
-				line[li++] = work_buff[bi++];
-			line[li] = '\0';
-			bi++;
-
-			sscanf(line, "%d %d %d  %d %d %d  %d %d %d  %d %d %d "
-			             "%d %d %d  %d %d %d  %f %f %f %d %d %d %f %f %f "
-			             "%d %d %d  %d %d %d  %d %d %d  %f %f %f %f",
-				&ambR, &ambG, &ambB,
-				 &dirR, &dirG, &dirB,
-				 &skyTopR, &skyTopG, &skyTopB,
-				 &skyBotR, &skyBotG, &skyBotB,
-				&sunCoreR, &sunCoreG, &sunCoreB,
-				 &sunCoronaR, &sunCoronaG, &sunCoronaB,
-				 &sunSz, &sprSz, &sprBght,
-				 &shad, &lightShad, &treeShad,
-				 &farClp, &fogSt, &lightGnd,
-				&cloudR, &cloudG, &cloudB,
-				 &fluffyTopR, &fluffyTopG, &fluffyTopB,
-				 &fluffyBotR, &fluffyBotG, &fluffyBotB,
-				 &blurR, &blurG, &blurB, &blurA);
-
-			m_nAmbientRed[h][w] = ambR;
-			m_nAmbientGreen[h][w] = ambG;
-			m_nAmbientBlue[h][w] = ambB;
-			m_nDirectionalRed[h][w] = dirR;
-			m_nDirectionalGreen[h][w] = dirG;
-			m_nDirectionalBlue[h][w] = dirB;
-			m_nSkyTopRed[h][w] = skyTopR;
-			m_nSkyTopGreen[h][w] = skyTopG;
-			m_nSkyTopBlue[h][w] = skyTopB;
-			m_nSkyBottomRed[h][w] = skyBotR;
-			m_nSkyBottomGreen[h][w] = skyBotG;
-			m_nSkyBottomBlue[h][w] = skyBotB;
-			m_nSunCoreRed[h][w] = sunCoreR;
-			m_nSunCoreGreen[h][w] = sunCoreG;
-			m_nSunCoreBlue[h][w] = sunCoreB;
-			m_nSunCoronaRed[h][w] = sunCoronaR;
-			m_nSunCoronaGreen[h][w] = sunCoronaG;
-			m_nSunCoronaBlue[h][w] = sunCoronaB;
-			m_fSunSize[h][w] = sunSz;
-			m_fSpriteSize[h][w] = sprSz;
-			m_fSpriteBrightness[h][w] = sprBght;
-			m_nShadowStrength[h][w] = shad;
-			m_nLightShadowStrength[h][w] = lightShad;
-			m_nTreeShadowStrength[h][w] = treeShad;
-			m_fFarClip[h][w] = farClp;
-			m_fFogStart[h][w] = fogSt;
-			m_fLightsOnGroundBrightness[h][w] = lightGnd;
-			m_nLowCloudsRed[h][w] = cloudR;
-			m_nLowCloudsGreen[h][w] = cloudG;
-			m_nLowCloudsBlue[h][w] = cloudB;
-			m_nFluffyCloudsTopRed[h][w] = fluffyTopR;
-			m_nFluffyCloudsTopGreen[h][w] = fluffyTopG;
-			m_nFluffyCloudsTopBlue[h][w] = fluffyTopB;
-			m_nFluffyCloudsBottomRed[h][w] = fluffyBotR;
-			m_nFluffyCloudsBottomGreen[h][w] = fluffyBotG;
-			m_nFluffyCloudsBottomBlue[h][w] = fluffyBotB;
-			m_fBlurRed[h][w] = blurR;
-			m_fBlurGreen[h][w] = blurG;
-			m_fBlurBlue[h][w] = blurB;
-			m_fBlurAlpha[h][w] = blurA;
+			m_nAmbientRed[h][w] = row.ambR;
+			m_nAmbientGreen[h][w] = row.ambG;
+			m_nAmbientBlue[h][w] = row.ambB;
+			m_nDirectionalRed[h][w] = row.dirR;
+			m_nDirectionalGreen[h][w] = row.dirG;
+			m_nDirectionalBlue[h][w] = row.dirB;
+			m_nSkyTopRed[h][w] = row.skyTopR;
+			m_nSkyTopGreen[h][w] = row.skyTopG;
+			m_nSkyTopBlue[h][w] = row.skyTopB;
+			m_nSkyBottomRed[h][w] = row.skyBotR;
+			m_nSkyBottomGreen[h][w] = row.skyBotG;
+			m_nSkyBottomBlue[h][w] = row.skyBotB;
+			m_nSunCoreRed[h][w] = row.sunCoreR;
+			m_nSunCoreGreen[h][w] = row.sunCoreG;
+			m_nSunCoreBlue[h][w] = row.sunCoreB;
+			m_nSunCoronaRed[h][w] = row.sunCoronaR;
+			m_nSunCoronaGreen[h][w] = row.sunCoronaG;
+			m_nSunCoronaBlue[h][w] = row.sunCoronaB;
+			m_fSunSize[h][w] = row.sunSz;
+			m_fSpriteSize[h][w] = row.sprSz;
+			m_fSpriteBrightness[h][w] = row.sprBght;
+			m_nShadowStrength[h][w] = row.shad;
+			m_nLightShadowStrength[h][w] = row.lightShad;
+			m_nTreeShadowStrength[h][w] = row.treeShad;
+			m_fFarClip[h][w] = row.farClp;
+			m_fFogStart[h][w] = row.fogSt;
+			m_fLightsOnGroundBrightness[h][w] = row.lightGnd;
+			m_nLowCloudsRed[h][w] = row.cloudR;
+			m_nLowCloudsGreen[h][w] = row.cloudG;
+			m_nLowCloudsBlue[h][w] = row.cloudB;
+			m_nFluffyCloudsTopRed[h][w] = row.fluffyTopR;
+			m_nFluffyCloudsTopGreen[h][w] = row.fluffyTopG;
+			m_nFluffyCloudsTopBlue[h][w] = row.fluffyTopB;
+			m_nFluffyCloudsBottomRed[h][w] = row.fluffyBotR;
+			m_nFluffyCloudsBottomGreen[h][w] = row.fluffyBotG;
+			m_nFluffyCloudsBottomBlue[h][w] = row.fluffyBotB;
+			m_fBlurRed[h][w] = row.blurR;
+			m_fBlurGreen[h][w] = row.blurG;
+			m_fBlurBlue[h][w] = row.blurB;
+			m_fBlurAlpha[h][w] = row.blurA;
 		}
+	if (opened)
+		CFileMgr::CloseFile(opened);
+	else
+		debug("TIMECYC.DAT could not be opened; using default lighting\n");
 
 	m_FogReduction = 0;
-
-	debug("CTimeCycle ready\n");
 }
 
 void

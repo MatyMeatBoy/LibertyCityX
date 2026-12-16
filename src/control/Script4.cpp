@@ -1271,6 +1271,11 @@ int8 CRunningScript::ProcessCommands900To999(int32 command)
 		CTxdStore::PushCurrentTxd();
 		CTxdStore::SetCurrentTxd(slot);
 		CTheScripts::ScriptSprites[ScriptParams[0] - 1].SetTexture(str);
+#ifdef SILENTPATCH_FIXES
+		// script sprites get bilinear filtering
+		if (CTheScripts::ScriptSprites[ScriptParams[0] - 1].m_pTexture)
+			RwTextureSetFilterMode(CTheScripts::ScriptSprites[ScriptParams[0] - 1].m_pTexture, rwFILTERLINEAR);
+#endif
 		CTxdStore::PopCurrentTxd();
 		return 0;
 	}

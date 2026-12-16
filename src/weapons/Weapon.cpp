@@ -183,6 +183,12 @@ CWeapon::Fire(CEntity *shooter, CVector *fireSource)
 
 			case WEAPONTYPE_SNIPERRIFLE:
 			{
+#ifdef SILENTPATCH_FIXES
+				// FireSniper fires from the player's camera: NPCs shoot an instant hit instead (VC)
+				if (shooter != FindPlayerPed())
+					fired = FireInstantHit(shooter, source);
+				else
+#endif
 				fired = FireSniper(shooter);
 
 				break;

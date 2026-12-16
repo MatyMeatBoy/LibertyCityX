@@ -363,6 +363,9 @@ CCutsceneMgr::DeleteCutsceneData(void)
 	TheCamera.SetWideScreenOff();
 	ms_running = false;
 	ms_loaded = false;
+#ifdef FIX_BUGS
+	ms_cutsceneLoadStatus = 0;
+#endif
 
 	FindPlayerPed()->bIsVisible = true;
 	CPad::GetPad(0)->SetEnablePlayerControls(PLAYERCONTROL_CUTSCENE);

@@ -355,6 +355,25 @@ CFont::Initialise(void)
 }
 
 #ifdef BUTTON_ICONS
+int
+CFont::GetButtonIconForToken(wchar token)
+{
+	static constexpr char tokens[] = "UD<>XOQTKMAJVCESHIFG";
+	static constexpr int buttons[] = {
+		BUTTON_UP, BUTTON_DOWN, BUTTON_LEFT, BUTTON_RIGHT,
+		BUTTON_CROSS, BUTTON_CIRCLE, BUTTON_SQUARE, BUTTON_TRIANGLE,
+		BUTTON_L1, BUTTON_L2, BUTTON_L3, BUTTON_R1, BUTTON_R2,
+		BUTTON_R3, BUTTON_SELECT, BUTTON_START, BUTTON_LEFT_STICK, BUTTON_RIGHT_STICK,
+		BUTTON_RIGHT_STICK_UP, BUTTON_RIGHT_STICK_DOWN,
+	};
+	static_assert(sizeof(tokens) - 1 == ARRAY_SIZE(buttons), "button token mapping");
+	for (int i = 0; i < ARRAY_SIZE(buttons); i++) {
+		if (token == tokens[i] && ButtonSprite[buttons[i]].m_pTexture)
+			return buttons[i];
+	}
+	return BUTTON_NONE;
+}
+
 void
 CFont::LoadButtons(const char* txdPath)
 {
@@ -379,12 +398,10 @@ CFont::LoadButtons(const char* txdPath)
 	CTxdStore::AddRef(ButtonsSlot);
 	auto *previousDictionary = RwTexDictionaryGetCurrent();
 	CTxdStore::SetCurrentTxd(ButtonsSlot);
-#if 0  // unused
 	ButtonSprite[BUTTON_UP].SetTexture("up");
 	ButtonSprite[BUTTON_DOWN].SetTexture("down");
 	ButtonSprite[BUTTON_LEFT].SetTexture("left");
 	ButtonSprite[BUTTON_RIGHT].SetTexture("right");
-#endif
 	ButtonSprite[BUTTON_CROSS].SetTexture("cross");
 	ButtonSprite[BUTTON_CIRCLE].SetTexture("circle");
 	ButtonSprite[BUTTON_SQUARE].SetTexture("square");
@@ -395,6 +412,12 @@ CFont::LoadButtons(const char* txdPath)
 	ButtonSprite[BUTTON_R1].SetTexture("r1");
 	ButtonSprite[BUTTON_R2].SetTexture("r2");
 	ButtonSprite[BUTTON_R3].SetTexture("r3");
+	ButtonSprite[BUTTON_SELECT].SetTexture("select");
+	ButtonSprite[BUTTON_START].SetTexture("start");
+	ButtonSprite[BUTTON_LEFT_STICK].SetTexture("thumbl");
+	ButtonSprite[BUTTON_RIGHT_STICK].SetTexture("thumbr");
+	ButtonSprite[BUTTON_RIGHT_STICK_UP].SetTexture("thumbryu");
+	ButtonSprite[BUTTON_RIGHT_STICK_DOWN].SetTexture("thumbryd");
 	RwTexDictionarySetCurrent(previousDictionary);
 	for (int i = BUTTON_CROSS; i <= BUTTON_R3; i++) {
 		if (ButtonSprite[i].m_pTexture)
@@ -895,6 +918,15 @@ CFont::GetNumberLines(float xstart, float ystart, wchar *s)
 	return n;
 }
 
+#ifdef SILENTPATCH_FIXES
+// SilentPatch: inner padding of text boxes with a background scales to resolution
+#define FONT_PAD_X(a) SCREEN_SCALE_X(a)
+#define FONT_PAD_Y(a) SCREEN_SCALE_Y(a)
+#else
+#define FONT_PAD_X(a) (a)
+#define FONT_PAD_Y(a) (a)
+#endif
+
 void
 CFont::GetTextRect(CRect *rect, float xstart, float ystart, wchar *s)
 {
@@ -967,45 +999,45 @@ CFont::GetTextRect(CRect *rect, float xstart, float ystart, wchar *s)
 
 	if(Details.centre){
 		if(Details.backgroundOnlyText){
-			rect->left = xstart - maxlength/2 - 4.0f;
-			rect->right = xstart + maxlength/2 + 4.0f;
+			rect->left = xstart - maxlength/2 - FONT_PAD_X(4.0f);
+			rect->right = xstart + maxlength/2 + FONT_PAD_X(4.0f);
 #ifdef MORE_LANGUAGES
 			if (IsJapaneseFont()) {
-				rect->bottom = (32.0f * CFont::Details.scaleY / 2.75f + 2.0f * CFont::Details.scaleY) * numLines + ystart + (4.0f / 2.75f);
-				rect->top = ystart - (4.0f / 2.75f);
+				rect->bottom = (32.0f * CFont::Details.scaleY / 2.75f + 2.0f * CFont::Details.scaleY) * numLines + ystart + FONT_PAD_Y(4.0f / 2.75f);
+				rect->top = ystart - FONT_PAD_Y(4.0f / 2.75f);
 			} else {
 #endif
-				rect->bottom = (32.0f * CFont::Details.scaleY * 0.5f + 2.0f * CFont::Details.scaleY) * numLines + ystart + 2.0f;
-				rect->top = ystart - 2.0f;
+				rect->bottom = (32.0f * CFont::Details.scaleY * 0.5f + 2.0f * CFont::Details.scaleY) * numLines + ystart + FONT_PAD_Y(2.0f);
+				rect->top = ystart - FONT_PAD_Y(2.0f);
 #ifdef MORE_LANGUAGES
 			}
 #endif
 		}else{
-			rect->left = xstart - Details.centreSize*0.5f - 4.0f;
-			rect->right = xstart + Details.centreSize*0.5f + 4.0f;
+			rect->left = xstart - Details.centreSize*0.5f - FONT_PAD_X(4.0f);
+			rect->right = xstart + Details.centreSize*0.5f + FONT_PAD_X(4.0f);
 #ifdef MORE_LANGUAGES
 			if (IsJapaneseFont()) {
-				rect->bottom = (32.0f * CFont::Details.scaleY / 2.75f + 2.0f * CFont::Details.scaleY) * numLines + ystart + (4.0f / 2.75f);
-				rect->top = ystart - (4.0f / 2.75f);
+				rect->bottom = (32.0f * CFont::Details.scaleY / 2.75f + 2.0f * CFont::Details.scaleY) * numLines + ystart + FONT_PAD_Y(4.0f / 2.75f);
+				rect->top = ystart - FONT_PAD_Y(4.0f / 2.75f);
 			} else {
 #endif
-				rect->bottom = (32.0f * CFont::Details.scaleY * 0.5f + 2.0f * CFont::Details.scaleY) * numLines + ystart + 2.0f;
-				rect->top = ystart - 2.0f;
+				rect->bottom = (32.0f * CFont::Details.scaleY * 0.5f + 2.0f * CFont::Details.scaleY) * numLines + ystart + FONT_PAD_Y(2.0f);
+				rect->top = ystart - FONT_PAD_Y(2.0f);
 #ifdef MORE_LANGUAGES
 			}
 #endif
 		}
 	}else{
-		rect->left = xstart - 4.0f;
+		rect->left = xstart - FONT_PAD_X(4.0f);
 		rect->right = Details.wrapX;
 		// WTF?
 		rect->bottom = ystart - 4.0f + 4.0f;
 #ifdef MORE_LANGUAGES
 		if (IsJapaneseFont())
-			rect->top = (32.0f * CFont::Details.scaleY / 2.75f + 2.0f * CFont::Details.scaleY) * numLines + ystart + 2.0f + (4.0f / 2.75f);
+			rect->top = (32.0f * CFont::Details.scaleY / 2.75f + 2.0f * CFont::Details.scaleY) * numLines + ystart + FONT_PAD_Y(2.0f + 4.0f / 2.75f);
 		else
 #endif
-			rect->top = (32.0f * CFont::Details.scaleY * 0.5f + 2.0f * CFont::Details.scaleY) * numLines + ystart + 2.0f + 2.0f;
+			rect->top = (32.0f * CFont::Details.scaleY * 0.5f + 2.0f * CFont::Details.scaleY) * numLines + ystart + FONT_PAD_Y(2.0f + 2.0f);
 	}
 }
 
@@ -1219,28 +1251,8 @@ CFont::GetStringWidth(wchar *s, bool spaces)
 					while (*s == '~' || *s == JAP_TERMINATION) {
 						s++;
 #ifdef BUTTON_ICONS
-						switch (*s) {
-#if 0 // unused
-						case 'U':
-						case 'D':
-						case '<':
-						case '>':
-#endif
-						case 'X':
-						case 'O':
-						case 'Q':
-						case 'T':
-						case 'K':
-						case 'M':
-						case 'A':
-						case 'J':
-						case 'V':
-						case 'C':
+						if (GetButtonIconForToken(*s) != BUTTON_NONE)
 							w += 17.0f * Details.scaleY;
-							break;
-						default:
-							break;
-						}
 #endif
 						while (!(*s == '~' || *s == JAP_TERMINATION)) s++;
 						s++;
@@ -1257,28 +1269,8 @@ CFont::GetStringWidth(wchar *s, bool spaces)
 			if (*s == '~') {
 				s++;
 #ifdef BUTTON_ICONS
-				switch (*s) {
-#if 0 // unused
-				case 'U':
-				case 'D':
-				case '<':
-				case '>':
-#endif
-				case 'X':
-				case 'O':
-				case 'Q':
-				case 'T':
-				case 'K':
-				case 'M':
-				case 'A':
-				case 'J':
-				case 'V':
-				case 'C':
+				if (GetButtonIconForToken(*s) != BUTTON_NONE)
 					w += 17.0f * Details.scaleY;
-					break;
-				default:
-					break;
-				}
 #endif
 				while (*s != '~') s++;
 #ifndef FIX_BUGS
@@ -1352,6 +1344,13 @@ CFont::GetNextSpace(wchar *s)
 	return s;
 }
 
+#ifdef SILENTPATCH_FIXES
+// SilentPatch: colour tokens no longer reset alpha to 255 (coloured big messages fade properly)
+#define TOKEN_COLOR(r, g, b) (Details.color = CRGBA(r, g, b, Details.color.a))
+#else
+#define TOKEN_COLOR(r, g, b) SetColor(CRGBA(r, g, b, 255))
+#endif
+
 #ifdef MORE_LANGUAGES
 wchar*
 CFont::ParseToken(wchar *s, wchar* ss, bool japShit)
@@ -1366,38 +1365,34 @@ CFont::ParseToken(wchar *s, wchar* ss, bool japShit)
 		case 'n':
 			NewLine = true;
 			break;
-		case 'b': SetColor(CRGBA(128, 167, 243, 255)); break;
-		case 'g': SetColor(CRGBA(95, 160, 106, 255)); break;
-		case 'h': SetColor(CRGBA(225, 225, 225, 255)); break;
-		case 'l': SetColor(CRGBA(0, 0, 0, 255)); break;
-		case 'p': SetColor(CRGBA(168, 110, 252, 255)); break;
-		case 'r': SetColor(CRGBA(113, 43, 73, 255)); break;
-		case 'w': SetColor(CRGBA(175, 175, 175, 255)); break;
-		case 'y': SetColor(CRGBA(210, 196, 106, 255)); break;
+		case 'b': TOKEN_COLOR(128, 167, 243); break;
+		case 'g': TOKEN_COLOR(95, 160, 106); break;
+		case 'h': TOKEN_COLOR(225, 225, 225); break;
+		case 'l': TOKEN_COLOR(0, 0, 0); break;
+		case 'p': TOKEN_COLOR(168, 110, 252); break;
+		case 'r': TOKEN_COLOR(113, 43, 73); break;
+		case 'w': TOKEN_COLOR(175, 175, 175); break;
+		case 'y': TOKEN_COLOR(210, 196, 106); break;
 #ifdef BUTTON_ICONS
-#if 0 // unused
-		case 'U': PS2Symbol = BUTTON_UP; break;
-		case 'D': PS2Symbol = BUTTON_DOWN; break;
-		case '<': PS2Symbol = BUTTON_LEFT; break;
-		case '>': PS2Symbol = BUTTON_RIGHT; break;
-#endif
-		case 'X': PS2Symbol = BUTTON_CROSS; break;
-		case 'O': PS2Symbol = BUTTON_CIRCLE; break;
-		case 'Q': PS2Symbol = BUTTON_SQUARE; break;
-		case 'T': PS2Symbol = BUTTON_TRIANGLE; break;
-		case 'K': PS2Symbol = BUTTON_L1; break;
-		case 'M': PS2Symbol = BUTTON_L2; break;
-		case 'A': PS2Symbol = BUTTON_L3; break;
-		case 'J': PS2Symbol = BUTTON_R1; break;
-		case 'V': PS2Symbol = BUTTON_R2; break;
-		case 'C': PS2Symbol = BUTTON_R3; break;
+		default: {
+			const int button = GetButtonIconForToken(c);
+			if (button != BUTTON_NONE)
+				PS2Symbol = button;
+			break;
+		}
 #endif
 		}
 	} else if (IsJapanese()) {
 		if ((*s & 0x7FFF) == 'N' || (*s & 0x7FFF) == 'n')
 			NewLine = true;
 	}
+#ifdef SILENTPATCH_FIXES
+	// unterminated token in a text that didn't come from the GXT: don't run past the end
+	while (*s && (!IsJapanese() || (*s != JAP_TERMINATION)) && *s != '~') s++;
+	if (*s == ' ') return s;
+#else
 	while ((!IsJapanese() || (*s != JAP_TERMINATION)) && *s != '~') s++;
+#endif
 #ifdef FIX_BUGS
 	if (*(++s) == '~')
 		s = ParseToken(s, ss, japShit);
@@ -1417,34 +1412,29 @@ CFont::ParseToken(wchar *s, wchar*)
 		case 'n':
 			NewLine = true;
 			break;
-		case 'b': SetColor(CRGBA(128, 167, 243, 255)); break;
-		case 'g': SetColor(CRGBA(95, 160, 106, 255)); break;
-		case 'h': SetColor(CRGBA(225, 225, 225, 255)); break;
-		case 'l': SetColor(CRGBA(0, 0, 0, 255)); break;
-		case 'p': SetColor(CRGBA(168, 110, 252, 255)); break;
-		case 'r': SetColor(CRGBA(113, 43, 73, 255)); break;
-		case 'w': SetColor(CRGBA(175, 175, 175, 255)); break;
-		case 'y': SetColor(CRGBA(210, 196, 106, 255)); break;
+		case 'b': TOKEN_COLOR(128, 167, 243); break;
+		case 'g': TOKEN_COLOR(95, 160, 106); break;
+		case 'h': TOKEN_COLOR(225, 225, 225); break;
+		case 'l': TOKEN_COLOR(0, 0, 0); break;
+		case 'p': TOKEN_COLOR(168, 110, 252); break;
+		case 'r': TOKEN_COLOR(113, 43, 73); break;
+		case 'w': TOKEN_COLOR(175, 175, 175); break;
+		case 'y': TOKEN_COLOR(210, 196, 106); break;
 #ifdef BUTTON_ICONS
-#if 0 // unused
-		case 'U': PS2Symbol = BUTTON_UP; break;
-		case 'D': PS2Symbol = BUTTON_DOWN; break;
-		case '<': PS2Symbol = BUTTON_LEFT; break;
-		case '>': PS2Symbol = BUTTON_RIGHT; break;
-#endif
-		case 'X': PS2Symbol = BUTTON_CROSS; break;
-		case 'O': PS2Symbol = BUTTON_CIRCLE; break;
-		case 'Q': PS2Symbol = BUTTON_SQUARE; break;
-		case 'T': PS2Symbol = BUTTON_TRIANGLE; break;
-		case 'K': PS2Symbol = BUTTON_L1; break;
-		case 'M': PS2Symbol = BUTTON_L2; break;
-		case 'A': PS2Symbol = BUTTON_L3; break;
-		case 'J': PS2Symbol = BUTTON_R1; break;
-		case 'V': PS2Symbol = BUTTON_R2; break;
-		case 'C': PS2Symbol = BUTTON_R3; break;
+		default: {
+			const int button = GetButtonIconForToken(*s);
+			if (button != BUTTON_NONE)
+				PS2Symbol = button;
+			break;
+		}
 #endif
 		}
+#ifdef SILENTPATCH_FIXES
+	while(*s && *s != '~') s++;
+	if(*s == ' ') return s;
+#else
 	while(*s != '~') s++;
+#endif
 	return s+1;
 }
 #endif

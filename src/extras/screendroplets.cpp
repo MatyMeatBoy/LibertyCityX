@@ -25,6 +25,18 @@
 #include "postfx.h"
 #include "screendroplets.h"
 
+#ifdef __linux__
+// Diagnostic mask to isolate rain costs on the handheld:
+// 1 2D raindrops, 2 screen droplets, 4 rain streaks, 8 splashes.
+static int RainDiagnosticMask()
+{
+	static const int mask = getenv("RE3_RAIN_DIAG") ? atoi(getenv("RE3_RAIN_DIAG")) : 0;
+	return mask;
+}
+#else
+static int RainDiagnosticMask() { return 0; }
+#endif
+
 // for 640
 #define MAXSIZE 15
 #define MINSIZE 4
@@ -209,14 +221,37 @@ StartStoring(int numIndices, int numVertices, RwImVertexIndex **indexStart, Im2D
 void
 ScreenDroplets::Render(void)
 {
+	if (RainDiagnosticMask() & 2)
+		return;
 	ScreenDrop *drop;
 
 	// The droplets sample the scene only when there is geometry to draw.
-	const bool captured = ms_numDrops > 0 && CPostFX::GetBackBuffer(Scene.camera);
 #ifdef RE3_NATIVE_VULKAN
+	bool captured = false;
+	static const bool copyScene = getenv("RE3_DROPLETS_COPY") && atoi(getenv("RE3_DROPLETS_COPY"));
+	if (re3::vulkan::NativeDeviceActive() && !copyScene) {
+		// Copying the scene here stores and reloads the whole frame on Mali.
+		// Each drop only refracts a small distorted patch, so a frame captured
+		// after the previous passes is enough; refresh it every third frame.
+		static uint32 frame = 0, lastCapture = 0;
+		static bool valid = false;
+		frame++;
+		if (ms_numDrops <= 0 || CPostFX::pBackBuffer == nil)
+			return;
+		if (valid && frame - lastCapture > 6)
+			valid = false;
+		captured = valid;
+		if (!valid || frame - lastCapture >= 3) {
+			re3::vulkan::CaptureNativeFrameAtEnd(CPostFX::pBackBuffer);
+			lastCapture = frame;
+			valid = true;
+		}
+	} else
+		captured = ms_numDrops > 0 && CPostFX::GetBackBuffer(Scene.camera);
 	if (re3::vulkan::NativeDeviceActive() && !captured)
 		return;
 #else
+	const bool captured = ms_numDrops > 0 && CPostFX::GetBackBuffer(Scene.camera);
 	(void)captured;
 #endif
 

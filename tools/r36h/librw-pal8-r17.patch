@@ -1,0 +1,71 @@
+diff --git a/src/d3d/d3d8.cpp b/src/d3d/d3d8.cpp
+index 671948f..de50077 100644
+--- a/src/d3d/d3d8.cpp
++++ b/src/d3d/d3d8.cpp
+@@ -18,4 +18,6 @@
+ #define PLUGIN_ID 2
+ 
++namespace rw { namespace d3d { bool32 useIndexedD3D8Images = 0; } }
++
+ namespace rw {
+ namespace d3d8 {
+@@ -447,4 +449,5 @@ makeDefaultPipeline(void)
+ // Native Texture and Raster
+ 
++
+ // only handles 4 and 8 bit textures right now
+ Raster*
+@@ -455,5 +458,6 @@ readAsImage(Stream *stream, int32 width, int32 height, int32 depth, int32 format
+ 	uint8 *data = nil;
+ 
+-	Image *img = Image::create(width, height, 32);
++	const bool indexed = d3d::useIndexedD3D8Images && (format & Raster::PAL8);
++	Image *img = Image::create(width, height, indexed ? 8 : 32);
+ 	img->allocate();
+ 
+@@ -469,4 +473,7 @@ readAsImage(Stream *stream, int32 width, int32 height, int32 depth, int32 format
+ 			palette[i*4+3] = 0xFF;
+ 
++	if(indexed)
++		memcpy(img->palette, palette, sizeof(palette));
++
+ 	Raster *ras = nil;
+ 
+@@ -492,20 +499,11 @@ readAsImage(Stream *stream, int32 width, int32 height, int32 depth, int32 format
+ 		}
+ 
+-		if(format & (Raster::PAL4 | Raster::PAL8)){
+-			uint8 *idx = data;
+-			uint8 *pixels = img->pixels;
+-			for(int y = 0; y < img->height; y++){
+-				uint8 *line = pixels;
+-				for(int x = 0; x < img->width; x++){
+-					line[0] = palette[*idx*4+0];
+-					line[1] = palette[*idx*4+1];
+-					line[2] = palette[*idx*4+2];
+-					if(img->bpp > 3)
+-						line[3] = palette[*idx*4+3];
+-					line += img->bpp;
+-					idx++;
+-				}
+-				pixels += img->stride;
+-			}
++		if(indexed){
++			memcpy(img->pixels, data, size_t(img->width) * img->height);
++		}else if(format & (Raster::PAL4 | Raster::PAL8)){
++			// This scratch image is always tightly packed RGBA8888.
++			const size_t pixels = size_t(img->width) * img->height;
++			for(size_t j = 0; j < pixels; j++)
++				memcpy(img->pixels + j*4, palette + data[j]*4, 4);
+ 		}
+ 
+diff --git a/src/d3d/rwd3d.h b/src/d3d/rwd3d.h
+index 4ce29be..6431b07 100644
+--- a/src/d3d/rwd3d.h
++++ b/src/d3d/rwd3d.h
+@@ -29,4 +29,5 @@ namespace d3d {
+ 
+ extern bool32 isP8supported;
++extern bool32 useIndexedD3D8Images;
+ 
+ extern Device renderdevice;

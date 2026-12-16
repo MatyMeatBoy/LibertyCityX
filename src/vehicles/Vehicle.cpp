@@ -775,11 +775,18 @@ CVehicle::DoFixedMachineGuns(void)
 void
 CVehicle::ExtinguishCarFire(void)
 {
+#ifdef SILENTPATCH_FIXES
+	// don't heal/repair blown up cars (cutscenes extinguish them), backport from VC
+	if(GetStatus() != STATUS_WRECKED)
+#endif
 	m_fHealth = Max(m_fHealth, 300.0f);
 	if(m_pCarFire)
 		m_pCarFire->Extinguish();
 	if(IsCar()){
 		CAutomobile *car = (CAutomobile*)this;
+#ifdef SILENTPATCH_FIXES
+		if(GetStatus() != STATUS_WRECKED)
+#endif
 		if(car->Damage.GetEngineStatus() >= ENGINE_STATUS_ON_FIRE)
 			car->Damage.SetEngineStatus(ENGINE_STATUS_ON_FIRE-10);
 		car->m_fFireBlowUpTimer = 0.0f;
@@ -1114,7 +1121,12 @@ CVehicle::SetDriver(CPed *driver)
 
 	if(bFreebies && driver == FindPlayerPed()){
 		if(GetModelIndex() == MI_AMBULAN)
+#ifdef SILENTPATCH_FIXES
+			// only heal up to 100, never take away health above 100 (backport from VC)
+			FindPlayerPed()->m_fHealth = Max(FindPlayerPed()->m_fHealth, Min(FindPlayerPed()->m_fHealth + 20.0f, 100.0f));
+#else
 			FindPlayerPed()->m_fHealth = Min(FindPlayerPed()->m_fHealth + 20.0f, 100.0f);
+#endif
 		else if(GetModelIndex() == MI_TAXI)
 			CWorld::Players[CWorld::PlayerInFocus].m_nMoney += 25;
 		else if(GetModelIndex() == MI_POLICE)

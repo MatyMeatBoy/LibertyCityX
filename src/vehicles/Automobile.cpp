@@ -1,5 +1,6 @@
 #include "common.h"
 #include "main.h"
+#include "skeleton.h"
 
 #include "General.h"
 #include "RwHelper.h"
@@ -1116,8 +1117,11 @@ CAutomobile::ProcessControl(void)
 
 		CParticle::AddParticle(PARTICLE_ENGINE_SMOKE2, damagePos, CVector(0.0f, 0.0f, 0.0f), nil, 0.5f);
 
-		// Blow up car after 5 seconds
-		m_fFireBlowUpTimer += CTimer::GetTimeStepInMilliseconds();
+		// At high caps, keep the fraction of each step so the fuse is not stretched.
+		if(RsGlobal.maxFPS > 30)
+			m_fFireBlowUpTimer += CTimer::GetTimeStepInSeconds() * 1000.0f;
+		else
+			m_fFireBlowUpTimer += CTimer::GetTimeStepInMilliseconds();
 		if(m_fFireBlowUpTimer > 5000.0f){
 			CWorld::Players[CWorld::PlayerInFocus].AwardMoneyForExplosion(this);
 			BlowUpCar(m_pSetOnFireEntity);
@@ -1125,16 +1129,23 @@ CAutomobile::ProcessControl(void)
 	}else
 		m_fFireBlowUpTimer = 0.0f;
 
-	// Decrease car health if engine is damaged badly
-	if(engineStatus > ENGINE_STATUS_ON_FIRE && m_fHealth > 250.0f)
-		m_fHealth -= 2.0f;
+	// A badly damaged engine loses two health points per 30 Hz tick.
+	if(engineStatus > ENGINE_STATUS_ON_FIRE){
+		const uint32 damageTicks = RsGlobal.maxFPS > 30 ? CTimer::GetLogicalFramesPassed() : 1;
+		for(uint32 tick = 0; tick < damageTicks && m_fHealth > 250.0f; ++tick)
+			m_fHealth -= 2.0f;
+	}
 
 	ProcessDelayedExplosion();
 
 
-	if(m_bSirenOrAlarm && (CTimer::GetFrameCounter()&7) == 5 &&
-	   UsesSiren(GetModelIndex()) && GetModelIndex() != MI_MRWHOOP)
-		CCarAI::MakeWayForCarWithSiren(this);
+	if(m_bSirenOrAlarm && UsesSiren(GetModelIndex()) && GetModelIndex() != MI_MRWHOOP){
+		const bool sirenCheckDue = RsGlobal.maxFPS > 30
+			? ((CTimer::GetLogicalFrameCounter() - 5u) & 7u) < CTimer::GetLogicalFramesPassed()
+			: (CTimer::GetFrameCounter() & 7u) == 5u;
+		if(sirenCheckDue)
+			CCarAI::MakeWayForCarWithSiren(this);
+	}
 
 
 	// Find out how much to shake the pad depending on suspension and ground surface
@@ -1513,14 +1524,25 @@ CAutomobile::PreRender(void)
 
 			switch(GetModelIndex()){
 			case MI_FIRETRUCK:
+#ifdef SILENTPATCH_FIXES
+				// siren corona placements from SilentPatch (EnableVehicleCoronaFixes)
+				pos1 = CVector(0.95f,  3.2f, 1.4f);
+				pos2 = CVector(-0.95f, 3.2f, 1.4f);
+#else
 				pos1 = CVector(1.1f,  1.7f, 2.0f);
 				pos2 = CVector(-1.1f, 1.7f, 2.0f);
+#endif
 				r1 = 255; g1 = 0; b1 = 0;
 				r2 = 255; g2 = 255; b2 = 0;
 				break;
 			case MI_AMBULAN:
+#ifdef SILENTPATCH_FIXES
+				pos1 = CVector(0.7f,  0.65f, 1.55f);
+				pos2 = CVector(-0.7f, 0.65f, 1.55f);
+#else
 				pos1 = CVector(1.1f,  0.9f, 1.6f);
 				pos2 = CVector(-1.1f, 0.9f, 1.6f);
+#endif
 				r1 = 255; g1 = 0; b1 = 0;
 				r2 = 255; g2 = 255; b2 = 255;
 				break;
@@ -1531,8 +1553,13 @@ CAutomobile::PreRender(void)
 				r2 = 0; g2 = 0; b2 = 255;
 				break;
 			case MI_ENFORCER:
+#ifdef SILENTPATCH_FIXES
+				pos1 = CVector(0.6f,  1.05f, 1.4f);
+				pos2 = CVector(-0.6f, 1.05f, 1.4f);
+#else
 				pos1 = CVector(1.1f,  0.8f, 1.2f);
 				pos2 = CVector(-1.1f, 0.8f, 1.2f);
+#endif
 				r1 = 255; g1 = 0; b1 = 0;
 				r2 = 0; g2 = 0; b2 = 255;
 				break;
@@ -1892,7 +1919,14 @@ CAutomobile::PreRender(void)
 	}else if(GetStatus() != STATUS_ABANDONED && GetStatus() != STATUS_WRECKED){
 		// Lights off
 
+#ifdef SILENTPATCH_FIXES
+		// brake/reverse lights use the brakelights dummy when the model has one (PS2)
+		CVector lightPos = mi->m_positions[CAR_POS_BRAKELIGHTS];
+		if(lightPos.x == 0.0f && lightPos.y == 0.0f && lightPos.z == 0.0f)
+			lightPos = mi->m_positions[CAR_POS_TAILLIGHTS];
+#else
 		CVector lightPos = mi->m_positions[CAR_POS_TAILLIGHTS];
+#endif
 		CVector lightR = GetMatrix() * lightPos;
 		CVector lightL = lightR;
 		lightL -= GetRight()*2.0f*lightPos.x;

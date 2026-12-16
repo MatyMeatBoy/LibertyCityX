@@ -3,6 +3,8 @@
 #include <climits>
 #include <cstdint>
 
+#include "CommandRecorder.h" // last: redirects vkCmd*
+
 namespace re3::vulkan {
 namespace {
 
@@ -26,7 +28,9 @@ ImageAccess GetAccess(VkImageLayout layout)
     case VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL:
         return {VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT};
     case VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL:
-        return {VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_SHADER_READ_BIT};
+        // Only fragment shaders sample these images. A wider stage made each
+        // frame's geometry wait for the previous frame's fragment work.
+        return {VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT};
     default:
         return {VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0};
     }

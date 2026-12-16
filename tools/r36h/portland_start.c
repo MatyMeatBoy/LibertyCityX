@@ -28,12 +28,15 @@ static const struct RouteEvent walk[] = {
     {22000, SDLK_d, SDL_KEYDOWN}, {23500, SDLK_d, SDL_KEYUP},
     {26500, 0, SDL_QUIT},
 };
+/* The Callahan Bridge approach runs straight with a slight bend to the
+ * left. Earlier routes steered right for 1.2 s and rolled the Kuruma into
+ * the barrier, which skewed the measured scene. */
 static const struct RouteEvent drive[] = {
     {17800, SDLK_RETURN, SDL_KEYDOWN}, {17950, SDLK_RETURN, SDL_KEYUP},
     {22000, SDLK_w, SDL_KEYDOWN},
-    {23400, SDLK_d, SDL_KEYDOWN}, {24600, SDLK_d, SDL_KEYUP},
-    {26900, SDLK_w, SDL_KEYUP},
-    {27000, SDLK_s, SDL_KEYDOWN}, {28000, SDLK_s, SDL_KEYUP},
+    {23600, SDLK_a, SDL_KEYDOWN}, {23720, SDLK_a, SDL_KEYUP},
+    {28400, SDLK_w, SDL_KEYUP},
+    {28500, SDLK_s, SDL_KEYDOWN}, {29500, SDLK_s, SDL_KEYUP},
     {30000, 0, SDL_QUIT},
 };
 #define TAP_AT(ms, key) {ms, key, SDL_KEYDOWN}, {(ms) + 90, key, SDL_KEYUP}

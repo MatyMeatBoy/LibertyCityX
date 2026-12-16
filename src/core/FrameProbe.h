@@ -9,7 +9,8 @@ class FrameProbe
 public:
 	enum class Phase {
 		Streaming, StreamRequest, StreamEvict, StreamLoad, CdWait, RenderList, SceneDraw,
-		StreamModel, StreamTxd, StreamMakeSpace, StreamDispatch
+		StreamModel, StreamTxd, StreamMakeSpace, StreamDispatch,
+		FrameBegin, Effects, PostFx, Hud
 	};
 	class Section
 	{
@@ -62,6 +63,7 @@ private:
 	int32 streamPending = 0;
 	uint64 renderListNs = 0;
 	uint64 sceneDrawNs = 0;
+	uint64 frameBeginNs = 0, effectsNs = 0, postFxNs = 0, hudNs = 0;
 	uint32 collisionSteps = 0;
 	uint32 collisionChecks = 0;
 	uint32 collisionRollbacks = 0;

@@ -697,7 +697,12 @@ CPopulation::AddToPopulation(float minDist, float maxDist, float minDistOffScree
 				break;
 
 			// Why no love for last gang member?!
+#ifdef SILENTPATCH_FIXES
+			// every member of the formation is put on the ground, the last one included
+			if (true) {
+#else
 			if (i + 1 < pedAmount) {
+#endif
 				bool foundGround;
 				float groundZ = CWorld::FindGroundZFor3DCoord(generatedCoors.x, generatedCoors.y, 2.0f + generatedCoors.z, &foundGround) + 0.7f;
 				if (!foundGround)

@@ -728,7 +728,9 @@ CCamera::Process(void)
 		LODDistMultiplier = 1.0f;
 #if GTA_VERSION > GTA3_PS2_160
 	GenerationDistMultiplier = LODDistMultiplier;
-	LODDistMultiplier *= CRenderer::ms_lodDistScale;
+	CRenderer::UpdateAdaptiveLod(!CCutsceneMgr::IsRunning() && !CTimer::GetIsPaused());
+	// Cutscenes are staged for the full distance.
+	LODDistMultiplier *= CCutsceneMgr::IsRunning() ? CRenderer::ms_lodDistScale : CRenderer::GetLodDistScale();
 #endif
 
 	// Keep track of speed

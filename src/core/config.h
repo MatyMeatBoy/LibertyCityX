@@ -264,7 +264,9 @@ enum Config {
 #	define TIMEBARS		// print debug timers
 #endif
 
+#define FIX_HIGH_FPS_RAIN	// spawn rain drops and streaks at the 30 Hz rate the game was tuned for
 #define FIX_BUGS		// fixes bugs that we've came across during reversing. You can undefine this only on release builds.
+#define SILENTPATCH_FIXES 1	// SilentPatch III fixes re3 did not have yet (artefactos-r36h/silentpatch/PORT-SILENTPATCH.md)
 #define MORE_LANGUAGES		// Add more translations to the game
 #define COMPATIBLE_SAVES // this allows changing structs while keeping saves compatible, and keeps saves compatible between platforms, needs to be enabled on 64bit builds!
 #define FIX_INCOMPATIBLE_SAVES // try to fix incompatible saves, requires COMPATIBLE_SAVES

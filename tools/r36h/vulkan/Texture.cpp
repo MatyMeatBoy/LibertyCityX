@@ -1,10 +1,15 @@
 #include "Texture.h"
 
+#include <cstdlib>
+#include <cstring>
+
 #include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstring>
 #include <limits>
+
+#include "CommandRecorder.h" // last: redirects vkCmd*
 
 namespace re3::vulkan {
 namespace {
@@ -412,10 +417,20 @@ VkResult CreateTextureSampler(VkDevice device, uint32_t filterAddressing,
     if (!device || !sampler || levelCount == 0)
         return VK_ERROR_INITIALIZATION_FAILED;
     const uint32_t filter = Filter(filterAddressing);
-    const bool linear = (filter & 1) == 0;
+    // RenderWare: 1 NEAREST, 2 LINEAR, 3 MIPNEAREST, 4 MIPLINEAR,
+    // 5 LINEARMIPNEAREST, 6 LINEARMIPLINEAR.
+    const bool linear = filter == 2 || filter == 5 || filter == 6;
+    bool linearMips = filter == 4 || filter == 6;
+    // Measured on Mali-G31: nearest-mip sampling saved no GPU time in Portland,
+    // so the RenderWare mode is kept. RE3_VK_TRILINEAR=0 forces nearest mips.
+    static const bool trilinear = [] {
+        const char *setting = std::getenv("RE3_VK_TRILINEAR");
+        return !setting || std::strcmp(setting, "0") != 0;
+    }();
+    linearMips &= trilinear;
     VkSamplerCreateInfo info{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
     info.minFilter = info.magFilter = linear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
-    info.mipmapMode = filter >= 5 ? VK_SAMPLER_MIPMAP_MODE_LINEAR : VK_SAMPLER_MIPMAP_MODE_NEAREST;
+    info.mipmapMode = linearMips ? VK_SAMPLER_MIPMAP_MODE_LINEAR : VK_SAMPLER_MIPMAP_MODE_NEAREST;
     info.addressModeU = Address((filterAddressing >> 8) & 15);
     info.addressModeV = Address((filterAddressing >> 12) & 15);
     info.addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT;

@@ -104,6 +104,11 @@ if [[ ${RE3_ARM64_NATIVE_VULKAN:-0} == 1 ]]; then
     sed -i 's/\r$//' "$librw_stage/src/clump.cpp" "$librw_stage/src/rwobjects.h"
     patch --batch --forward --fuzz=0 -d "$librw_stage" -p1 < "$source_dir/tools/r36h/librw-native-atomic.patch"
     sed -i 's/\r$//' "$librw_stage/src/gl/gl3raster.cpp" "$librw_stage/src/d3d/d3d8.cpp"
+    sed -i 's/\r$//' "$librw_stage/src/d3d/rwd3d.h"
+    pal8_patch="$source_dir/tools/r36h/librw-pal8-r17.patch"
+    if ! patch --force --dry-run -R --fuzz=0 -d "$librw_stage" -p1 < "$pal8_patch" >/dev/null; then
+        patch --batch --forward --fuzz=0 -d "$librw_stage" -p1 < "$pal8_patch"
+    fi
     patch --batch --forward --fuzz=0 -d "$librw_stage" -p1 < "$source_dir/tools/r36h/librw-native-raster.patch"
     sed -i 's/\r$//' "$librw_stage/src/gl/gl3skin.cpp" "$librw_stage/src/gl/gl3matfx.cpp"
     patch --batch --forward --fuzz=0 -d "$librw_stage" -p1 < "$source_dir/tools/r36h/librw-native-plugin-shaders.patch"

@@ -122,12 +122,22 @@ CRoadBlocks::GenerateRoadBlocks(void)
 					CWanted *pPlayerWanted = FindPlayerPed()->m_pWanted;
 					float fMapObjectRadius = 2.0f * mapObject->GetColModel()->boundingBox.max.x;
 					int32 vehicleId = MI_POLICE;
+#ifdef SILENTPATCH_FIXES
+					// same order as every other caller: 'Decoy' gets Enforcers, not Barracks
+					if (pPlayerWanted->AreSwatRequired())
+						vehicleId = MI_ENFORCER;
+					else if (pPlayerWanted->AreFbiRequired())
+						vehicleId = MI_FBICAR;
+					else if (pPlayerWanted->AreArmyRequired())
+						vehicleId = MI_BARRACKS;
+#else
 					if (pPlayerWanted->AreArmyRequired())
 						vehicleId = MI_BARRACKS;
 					else if (pPlayerWanted->AreFbiRequired())
 						vehicleId = MI_FBICAR;
 					else if (pPlayerWanted->AreSwatRequired())
 						vehicleId = MI_ENFORCER;
+#endif
 					if (!CStreaming::HasModelLoaded(vehicleId))
 						vehicleId = MI_POLICE;
 					CColModel *pVehicleColModel = CModelInfo::GetColModel(vehicleId);
@@ -138,14 +148,20 @@ CRoadBlocks::GenerateRoadBlocks(void)
 					CVector2D vecDistanceToCamera = TheCamera.GetPosition() - mapObject->GetPosition();
 					float fDotProduct = DotProduct2D(vecDistanceToCamera, mapObject->GetForward());
 					float fOffset = 0.5f * fModelRadius * (float)(radius - 1);
+#ifdef SILENTPATCH_FIXES
+					// on east-west road blocks the cars were placed rotated by 90 degrees
+					const float fHeadingFix = (ThePaths.m_objectFlags[RoadBlockObjects[nRoadblockNode]] & ObjectEastWest) ? -HALFPI : 0.0f;
+#else
+					const float fHeadingFix = 0.0f;
+#endif
 					for (int16 i = 0; i < radius; i++) {
 						uint8 nRoadblockType = fDotProduct < 0.0f;
 						if (CGeneral::GetRandomNumber() & 1) {
-							offsetMatrix.SetRotateZ(((CGeneral::GetRandomNumber() & 0xFF) - 128.0f) * 0.003f + HALFPI);
+							offsetMatrix.SetRotateZ(((CGeneral::GetRandomNumber() & 0xFF) - 128.0f) * 0.003f + HALFPI + fHeadingFix);
 						}
 						else {
 							nRoadblockType = !nRoadblockType;
-							offsetMatrix.SetRotateZ(((CGeneral::GetRandomNumber() & 0xFF) - 128.0f) * 0.003f - HALFPI);
+							offsetMatrix.SetRotateZ(((CGeneral::GetRandomNumber() & 0xFF) - 128.0f) * 0.003f - HALFPI + fHeadingFix);
 						}
 						if (ThePaths.m_objectFlags[RoadBlockObjects[nRoadblockNode]] & ObjectEastWest)
 							offsetMatrix.GetPosition() = CVector(0.0f, i * fModelRadius - fOffset, 0.6f);

@@ -4,6 +4,8 @@
 #include "NativeSkinPose.h"
 #include "NativeWorld.h"
 
+#include "CommandRecorder.h" // last: redirects vkCmd*
+
 namespace re3::vulkan {
 namespace {
 

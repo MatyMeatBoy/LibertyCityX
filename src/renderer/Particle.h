@@ -65,6 +65,10 @@ public:
 
 	static void Update();
 	static void Render();
+	// Draws the additive rain into a half-size buffer before the main pass.
+	// Render() then composites it with one quad. False: rain draws directly.
+	static bool RenderRainBuffer();
+	static bool IsRainBufferReady();
 
 	static void RemovePSystem(tParticleType type);
 	static void RemoveParticle(CParticle *pParticle, CParticle *pPrevParticle, tParticleSystemData *pPSystemData);

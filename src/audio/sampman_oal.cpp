@@ -2,6 +2,7 @@
 
 #ifdef AUDIO_OAL
 #include <time.h>
+#include <limits.h>
 
 #include "eax.h"
 #include "eax-util.h"
@@ -86,7 +87,6 @@ int defaultProvider;
 char SampleBankDescFilename[] = "audio/sfx.SDT";
 char SampleBankDataFilename[] = "audio/sfx.RAW";
 
-FILE *fpSampleDescHandle;
 #ifdef OPUS_SFX
 OggOpusFile *fpSampleDataHandle;
 #else
@@ -776,7 +776,6 @@ cSampleManager::Initialise(void)
 	}
 	
 	{
-		fpSampleDescHandle = NULL;
 		fpSampleDataHandle = NULL;
 		
 		for ( int32 i = 0; i < MAX_SFX_BANKS; i++ )
@@ -809,7 +808,20 @@ cSampleManager::Initialise(void)
 		int index = 0;
 		_maxSamples = Min(MAXCHANNELS, providers[index].sources);
 		
-		ALCint attr[] = {ALC_FREQUENCY,MAX_FREQ,
+#ifdef __linux__
+		// Mix at the output rate of the handheld's ALSA dmix (44.1 kHz) so
+		// ALSA's linear rate plugin doesn't resample the whole mix again.
+		// Sources keep their own rates; RE3_AL_FREQUENCY overrides the mix rate.
+		ALCint mixFrequency = 44100;
+		if (const char *setting = getenv("RE3_AL_FREQUENCY")) {
+			const int requested = atoi(setting);
+			if (requested >= 8000 && requested <= 192000)
+				mixFrequency = requested;
+		}
+#else
+		const ALCint mixFrequency = MAX_FREQ;
+#endif
+		ALCint attr[] = {ALC_FREQUENCY,mixFrequency,
 						ALC_MONO_SOURCES, MAX_DIGITAL_MIXER_CHANNELS - MAX2DCHANNELS,
 						ALC_STEREO_SOURCES, MAX2DCHANNELS,
 						0,
@@ -921,6 +933,7 @@ cSampleManager::Initialise(void)
 	{
 		if ( !InitialiseSampleBanks() )
 		{
+			debug("Could not read a valid sound bank (%s, %s)\n", SampleBankDescFilename, SampleBankDataFilename);
 			Terminate();
 			return FALSE;
 		}
@@ -937,7 +950,11 @@ cSampleManager::Initialise(void)
 		nSampleBankMemoryStartAddress[SFX_BANK_PED_COMMENTS] = (uintptr)malloc(PED_BLOCKSIZE*MAX_PEDSFX);
 		ASSERT(nSampleBankMemoryStartAddress[SFX_BANK_PED_COMMENTS] != 0);
 	
-		LoadSampleBank(SFX_BANK_0);
+		if (!nSampleBankMemoryStartAddress[SFX_BANK_PED_COMMENTS] || !LoadSampleBank(SFX_BANK_0)) {
+			debug("Could not load the sound bank\n");
+			Terminate();
+			return FALSE;
+		}
 	}
 	
 	{
@@ -1096,6 +1113,14 @@ cSampleManager::Terminate(void)
 		free((void *)nSampleBankMemoryStartAddress[SFX_BANK_PED_COMMENTS]);
 		nSampleBankMemoryStartAddress[SFX_BANK_PED_COMMENTS] = 0;
 	}
+	if (fpSampleDataHandle) {
+#ifdef OPUS_SFX
+		op_free(fpSampleDataHandle);
+#else
+		fclose(fpSampleDataHandle);
+#endif
+		fpSampleDataHandle = NULL;
+	}
 	
 	_bSampmanInitialised = FALSE;
 }
@@ -1176,14 +1201,12 @@ cSampleManager::LoadSampleBank(uint8 nBank)
 #ifdef OPUS_SFX
 	int samplesRead = 0;
 	int samplesSize = nSampleBankSize[nBank] / 2;
-	op_pcm_seek(fpSampleDataHandle, 0);
+	if (op_pcm_seek(fpSampleDataHandle, nSampleBankDiscStartOffset[nBank] / 2) != 0)
+		return FALSE;
 	while (samplesSize > 0) {
 		int size = op_read(fpSampleDataHandle, (opus_int16 *)(nSampleBankMemoryStartAddress[nBank] + samplesRead), samplesSize, NULL);
-		if (size <= 0) {
-			// huh?
-			//assert(0);
-			break;
-		}
+		if (size <= 0)
+			return FALSE;
 		samplesRead += size*2;
 		samplesSize -= size;
 	}
@@ -1289,7 +1312,8 @@ cSampleManager::LoadPedComment(uint32 nComment)
 #ifdef OPUS_SFX
 	int samplesRead = 0;
 	int samplesSize = m_aSamples[nComment].nSize / 2;
-	op_pcm_seek(fpSampleDataHandle, m_aSamples[nComment].nOffset / 2);
+	if (op_pcm_seek(fpSampleDataHandle, m_aSamples[nComment].nOffset / 2) != 0)
+		return FALSE;
 	while (samplesSize > 0) {
 		int size = op_read(fpSampleDataHandle, (opus_int16 *)(nSampleBankMemoryStartAddress[SFX_BANK_PED_COMMENTS] + PED_BLOCKSIZE * nCurrentPedSlot + samplesRead),
 		                   samplesSize, NULL);
@@ -1924,50 +1948,50 @@ cSampleManager::Service(void)
 bool8
 cSampleManager::InitialiseSampleBanks(void)
 {
-	int32 nBank = SFX_BANK_0;
-	
-	fpSampleDescHandle = fcaseopen(SampleBankDescFilename, "rb");
-	if ( fpSampleDescHandle == NULL )
+	FILE *description = fcaseopen(SampleBankDescFilename, "rb");
+	if (!description)
 		return FALSE;
+	const bool tableComplete = fread(m_aSamples, sizeof(tSample), TOTAL_AUDIO_SAMPLES, description) == TOTAL_AUDIO_SAMPLES;
+	fclose(description);
+	if (!tableComplete)
+		return FALSE;
+
 #ifndef OPUS_SFX
 	fpSampleDataHandle = fcaseopen(SampleBankDataFilename, "rb");
-	if ( fpSampleDataHandle == NULL )
-	{
-		fclose(fpSampleDescHandle);
-		fpSampleDescHandle = NULL;
-		
+	if (!fpSampleDataHandle || fseek(fpSampleDataHandle, 0, SEEK_END) != 0)
 		return FALSE;
-	}
-	
-	fseek(fpSampleDataHandle, 0, SEEK_END);
-	int32 _nSampleDataEndOffset = ftell(fpSampleDataHandle);
-	rewind(fpSampleDataHandle);
+	const int64 dataEnd = ftell(fpSampleDataHandle);
 #else
 	int e;
 	fpSampleDataHandle = op_open_file(SampleBankDataFilename, &e);
+	if (!fpSampleDataHandle)
+		return FALSE;
+	const int64 samples = op_pcm_total(fpSampleDataHandle, -1);
+	if (samples <= 0 || samples > INT32_MAX / 2)
+		return FALSE;
+	const int64 dataEnd = samples * 2;
 #endif
-	fread(m_aSamples, sizeof(tSample), TOTAL_AUDIO_SAMPLES, fpSampleDescHandle);
-#ifdef OPUS_SFX
-	int32 _nSampleDataEndOffset = m_aSamples[TOTAL_AUDIO_SAMPLES - 1].nOffset + m_aSamples[TOTAL_AUDIO_SAMPLES - 1].nSize;
-#endif
-	fclose(fpSampleDescHandle);
-	fpSampleDescHandle = NULL;
-	
-	for ( int32 i = 0; i < TOTAL_AUDIO_SAMPLES; i++ )
-	{
-#ifdef FIX_BUGS
-		if (nBank >= MAX_SFX_BANKS) break;
-#endif
-		if ( BankStartOffset[nBank] == BankStartOffset[SFX_BANK_0] + i )
-		{
-			nSampleBankDiscStartOffset[nBank] = m_aSamples[i].nOffset;
-			nBank++;
-		}
+	if (dataEnd <= 0 || dataEnd > INT32_MAX)
+		return FALSE;
+
+	const uint32 pedIndex = BankStartOffset[SFX_BANK_PED_COMMENTS];
+	const uint32 mainStart = m_aSamples[BankStartOffset[SFX_BANK_0]].nOffset;
+	const uint32 pedStart = m_aSamples[pedIndex].nOffset;
+	if (mainStart >= pedStart || pedStart >= dataEnd)
+		return FALSE;
+	for (uint32 i = BankStartOffset[SFX_BANK_0]; i < TOTAL_AUDIO_SAMPLES; ++i) {
+		const tSample &sample = m_aSamples[i];
+		const bool ped = i >= pedIndex;
+		const uint32 start = ped ? pedStart : mainStart;
+		const uint32 end = ped ? uint32(dataEnd) : pedStart;
+		if (sample.nOffset < start || sample.nOffset > end || sample.nSize > end - sample.nOffset ||
+		    (ped && sample.nSize > PED_BLOCKSIZE))
+			return FALSE;
 	}
-
-	nSampleBankSize[SFX_BANK_0] = nSampleBankDiscStartOffset[SFX_BANK_PED_COMMENTS] - nSampleBankDiscStartOffset[SFX_BANK_0];
-	nSampleBankSize[SFX_BANK_PED_COMMENTS]  = _nSampleDataEndOffset                      - nSampleBankDiscStartOffset[SFX_BANK_PED_COMMENTS];
-
+	for (int32 bank = SFX_BANK_0; bank < MAX_SFX_BANKS; ++bank)
+		nSampleBankDiscStartOffset[bank] = m_aSamples[BankStartOffset[bank]].nOffset;
+	nSampleBankSize[SFX_BANK_0] = pedStart - mainStart;
+	nSampleBankSize[SFX_BANK_PED_COMMENTS] = dataEnd - pedStart;
 	return TRUE;
 }
 #endif

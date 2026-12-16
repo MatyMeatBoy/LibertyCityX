@@ -210,6 +210,14 @@ cDMAudio::DestroyLoopingScriptObject(int32 audioEntity)
 void
 cDMAudio::CreateOneShotScriptObject(cAudioScriptObject *scriptObject)
 {
+	const cAudioScriptObjectManager &queue = AudioManager.m_sAudioScriptObjectManager;
+	// Only queued objects are released by ServiceSoundEffects.
+	if (uint16(scriptObject->AudioId) >= SOUND_TOTAL_SOUNDS ||
+	    queue.m_nScriptObjectEntityTotal >= ARRAY_SIZE(queue.m_anScriptObjectEntityIndices)) {
+		delete scriptObject;
+		return;
+	}
+
 	int32 audioEntity = AudioManager.CreateEntity(AUDIOTYPE_SCRIPTOBJECT, scriptObject);
 
 	if ( AEHANDLE_IS_OK(audioEntity) )
@@ -217,6 +225,11 @@ cDMAudio::CreateOneShotScriptObject(cAudioScriptObject *scriptObject)
 		AudioManager.SetEntityStatus(audioEntity, TRUE);
 		AudioManager.PlayOneShot(audioEntity, scriptObject->AudioId, 0.0f);
 	}
+#ifdef SILENTPATCH_FIXES
+	// No audio device: nobody owns the object, free it instead of leaking until the pool runs out
+	else
+		delete scriptObject;
+#endif
 }
 
 void

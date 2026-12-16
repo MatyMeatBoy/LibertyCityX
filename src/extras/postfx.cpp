@@ -270,6 +270,44 @@ CPostFX::RenderOverlaySniper(RwCamera *cam, int32 r, int32 g, int32 b, int32 a)
 
 float CPostFX::Intensity = 1.0f;
 
+#ifdef RE3_NATIVE_VULKAN
+// The original III colour filter only reads the pixel it writes:
+//   prev = dst; 5x: prev = clamp(dst*(1-a) + prev*c*a)
+// With c and a in [0,1] every factor stays in [0,1], so the clamp never acts
+// and the result is dst*K with K = (1-a)*(1 + ca + ... + (ca)^4) + (ca)^5.
+// Fixed-function blending (ZERO, SRCCOLOR) applies it on the tile without
+// copying the back buffer and reloading the frame on Mali.
+static bool
+OriginalFilterFactors(int32 r, int32 g, int32 b, int32 a, uint8 out[3])
+{
+	const float alpha = a*CPostFX::Intensity/255.0f;
+	if(alpha < 0.0f || alpha > 1.0f)
+		return false;
+	const int32 colour[3] = { r, g, b };
+	for(int i = 0; i < 3; i++){
+		const float c = colour[i]/255.0f;
+		if(c < 0.0f || c > 1.0f)
+			return false;
+		float k = 1.0f;
+		for(int j = 0; j < 5; j++)
+			k = (1.0f - alpha) + k*c*alpha;
+		out[i] = (uint8)Clamp((int32)(k*255.0f + 0.5f), 0, 255);
+	}
+	return true;
+}
+
+static bool
+UseNativeMultiplyFilter(void)
+{
+	static const bool disabled = [] {
+		const char *setting = getenv("RE3_VK_POSTFX_COPY");
+		return setting && strcmp(setting, "1") == 0;
+	}();
+	return !disabled && re3::vulkan::NativeDeviceActive() &&
+		CPostFX::EffectSwitch == CPostFX::POSTFX_NORMAL && !CPostFX::MotionBlurOn;
+}
+#endif
+
 void
 CPostFX::RenderOverlayShader(RwCamera *cam, int32 r, int32 g, int32 b, int32 a)
 {
@@ -441,7 +479,14 @@ CPostFX::Render(RwCamera *cam, uint32 red, uint32 green, uint32 blue, uint32 blu
 	assert(pFrontBuffer);
 	assert(pBackBuffer);
 
+#ifdef RE3_NATIVE_VULKAN
+	uint8 multiply[3];
+	const bool nativeMultiply = type != MOTION_BLUR_SNIPER && UseNativeMultiplyFilter() &&
+		OriginalFilterFactors(red, green, blue, blur, multiply);
+	const bool backBufferReady = nativeMultiply || !NeedBackBuffer() || GetBackBuffer(cam);
+#else
 	const bool backBufferReady = !NeedBackBuffer() || GetBackBuffer(cam);
+#endif
 
 	DefinedState();
 
@@ -465,6 +510,17 @@ CPostFX::Render(RwCamera *cam, uint32 red, uint32 green, uint32 blue, uint32 blu
 			if(!bJustInitialised)
 				RenderOverlayBlur(cam, red, green, blue, blur);
 		}else{
+#ifdef RE3_NATIVE_VULKAN
+			if(nativeMultiply){
+				RwRenderStateSet(rwRENDERSTATETEXTURERASTER, nil);
+				RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void*)TRUE);
+				for(int i = 0; i < 4; i++)
+					RwIm2DVertexSetIntRGBA(&Vertex[i], multiply[0], multiply[1], multiply[2], 255);
+				RwRenderStateSet(rwRENDERSTATESRCBLEND, (void*)rwBLENDZERO);
+				RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void*)rwBLENDSRCCOLOR);
+				RwIm2DRenderIndexedPrimitive(rwPRIMTYPETRILIST, Vertex, 4, Index, 6);
+			}else
+#endif
 			if (backBufferReady)
 				RenderOverlayShader(cam, red, green, blue, blur);
 		}

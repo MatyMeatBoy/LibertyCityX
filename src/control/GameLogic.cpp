@@ -180,8 +180,14 @@ CGameLogic::Update()
 				takeMoney = 1500;
 				break;
 			}
+#ifdef SILENTPATCH_FIXES
+			bool keepWeapons = false;
+#endif
 			if (pPlayerInfo.m_bGetOutOfJailFree) {
 				pPlayerInfo.m_bGetOutOfJailFree = false;
+#ifdef SILENTPATCH_FIXES
+				keepWeapons = true;
+#endif
 			} else {
 				pPlayerInfo.m_nMoney = Max(0, pPlayerInfo.m_nMoney - takeMoney);
 				pPlayerInfo.m_pPed->ClearWeapons();
@@ -211,6 +217,10 @@ CGameLogic::Update()
 			CRestart::OverridePoliceStationLevel = LEVEL_GENERIC;
 			PassTime(720);
 			RestorePlayerStuffDuringResurrection(pPlayerInfo.m_pPed, vecRestartPos, fRestartFloat);
+#ifdef SILENTPATCH_FIXES
+			// the 'get out of jail free' bonus keeps the weapons too
+			if (!keepWeapons)
+#endif
 			pPlayerInfo.m_pPed->ClearWeapons();
 			SortOutStreamingAndMemory(pPlayerInfo.GetPos());
 			TheCamera.m_fCamShakeForce = 0.0f;

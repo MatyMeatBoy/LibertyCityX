@@ -287,7 +287,18 @@ CStreaming::Init(void)
 void
 CStreaming::Shutdown(void)
 {
-	RwFreeAlign(ms_pStreamingBuffer[0]);
+	if (ms_pStreamingBuffer[0]) {
+		// Wait for I/O without processing models that may already have been destroyed.
+		for (int32 channel = 0; channel < ARRAY_SIZE(ms_pStreamingBuffer); ++channel) {
+#ifdef FLUSHABLE_STREAMING
+			flushStream[channel] = true;
+#endif
+			CdStreamSync(channel);
+		}
+		RwFreeAlign(ms_pStreamingBuffer[0]);
+		for (int8 *&buffer : ms_pStreamingBuffer)
+			buffer = nil;
+	}
 	ms_streamingBufferSize = 0;
 	if(ms_pExtraObjectsDir){
 		delete ms_pExtraObjectsDir;
@@ -409,7 +420,10 @@ CStreaming::LoadCdDirectory(void)
 	i = CdStreamGetNumImages();
 	while(i-- >= 1){
 		strcpy(dirname, CdStreamGetImageName(i));
-		strncpy(strrchr(dirname, '.') + 1, "DIR", 3);
+		char *extension = strrchr(dirname, '.');
+		if (!extension)
+			continue;
+		strcpy(extension + 1, "DIR");
 		LoadCdDirectory(dirname, i);
 	}
 
@@ -428,18 +442,35 @@ CStreaming::LoadCdDirectory(const char *dirname, int n)
 
 	lastID = -1;
 	fd = CFileMgr::OpenFile(dirname, "rb");
-	assert(fd > 0);
+	if (fd <= 0) {
+		debug("Could not open streaming directory %s\n", dirname);
+		return;
+	}
 
 	imgSelector = n<<24;
 	assert(sizeof(direntry) == 32);
-	while(CFileMgr::Read(fd, (char*)&direntry, sizeof(direntry))){
+	while (CFileMgr::Read(fd, (char*)&direntry, sizeof(direntry)) == sizeof(direntry)) {
+		if (!memchr(direntry.name, '\0', sizeof(direntry.name))) {
+			lastID = -1;
+			continue;
+		}
 		dot = strchr(direntry.name, '.');
-		assert(dot);
-		if(dot) *dot = '\0';
+		if (!dot || dot == direntry.name || !direntry.size || direntry.size >= INT32_MAX / CDSTREAM_SECTOR_SIZE ||
+		    _GET_INDEX(direntry.offset) != 0) {
+			lastID = -1;
+			continue;
+		}
+		const bool isModel = !CGeneral::faststricmp(dot + 1, "DFF");
+		const bool isTexture = !CGeneral::faststricmp(dot + 1, "TXD") && dot - direntry.name < sizeof(TxdDef::name);
+		if (!isModel && !isTexture) {
+			lastID = -1;
+			continue;
+		}
+		*dot = '\0';
 		if(direntry.size > (uint32)ms_streamingBufferSize)
 			ms_streamingBufferSize = direntry.size;
 
-		if(!CGeneral::faststrcmp(dot+1, "DFF") || !CGeneral::faststrcmp(dot+1, "dff")){
+		if(isModel){
 			if(CModelInfo::GetModelInfo(direntry.name, &modelId)){
 				if(ms_aInfoForModel[modelId].GetCdPosnAndSize(posn, size)){
 					debug("%s appears more than once in %s\n", direntry.name, dirname);
@@ -460,7 +491,7 @@ CStreaming::LoadCdDirectory(const char *dirname, int n)
 #endif
 				lastID = -1;
 			}
-		}else if(!CGeneral::faststrcmp(dot+1, "TXD") || !CGeneral::faststrcmp(dot+1, "txd")){
+		}else{
 			txdId = CTxdStore::FindTxdSlot(direntry.name);
 			if(txdId == -1)
 				txdId = CTxdStore::AddTxdSlot(direntry.name);
@@ -474,8 +505,7 @@ CStreaming::LoadCdDirectory(const char *dirname, int n)
 					ms_aInfoForModel[lastID].m_nextID = txdId + STREAM_OFFSET_TXD;
 				lastID = txdId + STREAM_OFFSET_TXD;
 			}
-		}else
-			lastID = -1;
+		}
 	}
 
 	CFileMgr::CloseFile(fd);

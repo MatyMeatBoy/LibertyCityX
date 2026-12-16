@@ -40,8 +40,13 @@ uint16 gnNumTempPedList;
 static CColPoint aTempPedColPts[MAX_COLLISION_POINTS];
 
 
+#ifdef SILENTPATCH_FIXES
+float CPed::nThreatReactionRangeMultiplier = 1.0f;
+float CPed::nEnterCarRangeMultiplier = 1.0f;
+#else
 uint16 CPed::nThreatReactionRangeMultiplier = 1;
 uint16 CPed::nEnterCarRangeMultiplier = 1;
+#endif
 
 bool CPed::bNastyLimbsCheat;
 bool CPed::bPedCheat2;

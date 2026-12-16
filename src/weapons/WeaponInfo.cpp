@@ -126,6 +126,15 @@ CWeaponInfo::LoadWeaponData(void)
 		if (strncmp(weaponName, "ENDWEAPONDATA", 13) == 0)
 			return;
 
+#ifdef SILENTPATCH_FIXES
+		// stock sniper anim timings never let an NPC reach the firing frame (VC values)
+		if (strcmp(animToPlay, "WEAPON_sniper") == 0 && animLoopStart == 0.0f &&
+		    animLoopEnd == 10.0f && delayBetweenAnimAndFire == 3.0f) {
+			animLoopEnd = 99.0f;
+			delayBetweenAnimAndFire = 14.0f;
+		}
+#endif
+
 		weaponType = FindWeaponType(weaponName);
 
 		animAssoc = CAnimManager::GetAnimAssociation(ASSOCGRP_STD, animToPlay);

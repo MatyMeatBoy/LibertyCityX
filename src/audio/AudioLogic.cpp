@@ -39,6 +39,9 @@
 #include "ZoneCull.h"
 #include "sampman.h"
 
+#include <cstdlib>
+#include <cstring>
+
 #ifndef GTA_PS2
 #define CHANNEL_PLAYER_VEHICLE_ENGINE m_nActiveSamples
 #endif
@@ -1915,6 +1918,9 @@ bool8
 cAudioManager::UsesSirenSwitching(uint32 model)
 {
 	switch (model) {
+#ifdef SILENTPATCH_FIXES
+	case FBICAR: // secondary siren instead of horn + siren
+#endif
 	case AMBULAN:
 	case POLICE:
 	case ENFORCER:
@@ -1957,7 +1963,21 @@ cAudioManager::ProcessVehicleSirenOrAlarm(cVehicleParams& params)
 				m_sQueueSample.m_bIs2D = FALSE;
 				m_sQueueSample.m_nPriority = 1;
 				m_sQueueSample.m_nLoopCount = 0;
+#ifdef AUDIO_OAL
+				// Leave headroom where the two police sirens overlap the opening drive.
+				static const bool policeSirenHeadroom = [] {
+					const char *setting = std::getenv("RE3_POLICE_SIREN_HEADROOM");
+					return setting && std::strcmp(setting, "1") == 0;
+				}();
+				const bool isPoliceSiren = params.m_nIndex == POLICE &&
+					(m_sQueueSample.m_nSampleIndex == SFX_POLICE_SIREN_SLOW ||
+					 m_sQueueSample.m_nSampleIndex == SFX_SIREN_FAST);
+				constexpr int policeSirenVolumeWithHeadroom = 48;
+				SET_EMITTING_VOLUME(policeSirenHeadroom && isPoliceSiren ?
+					policeSirenVolumeWithHeadroom : VEHICLE_SIREN_VOLUME);
+#else
 				SET_EMITTING_VOLUME(VEHICLE_SIREN_VOLUME);
+#endif
 				SET_LOOP_OFFSETS(m_sQueueSample.m_nSampleIndex)
 				m_sQueueSample.m_fSpeedMultiplier = 7.0f;
 				m_sQueueSample.m_MaxDistance = VEHICLE_SIREN_MAX_DIST;

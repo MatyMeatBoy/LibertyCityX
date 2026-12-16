@@ -515,9 +515,10 @@ void
 cAudioManager::ServiceSoundEffects()
 {
 #ifdef FIX_BUGS
-	if(CTimer::GetLogicalFramesPassed() != 0)
-#endif
+	m_bReduceReleasingPriority = CTimer::GetLogicalFramesPassed() != 0 && (m_FrameCounter++ % 5) == 0;
+#else
 	m_bReduceReleasingPriority = (m_FrameCounter++ % 5) == 0;
+#endif
 	if (m_bIsPaused && !m_bWasPaused) {
 		for (int32 i = 0; i < NUM_CHANNELS; i++)
 			SampleManager.StopChannel(i);
@@ -704,17 +705,18 @@ cAudioManager::AddSampleToRequestedQueue()
 void
 cAudioManager::AddDetailsToRequestedOrderList(uint8 sample)
 {
+	uint8 *order = m_aRequestedOrderList[m_nActiveQueue];
+	tSound *queue = m_aRequestedQueue[m_nActiveQueue];
+	// The last position is either newly allocated or the entry being replaced.
+	const uint32 retainedCount = m_nRequestedCount[m_nActiveQueue] - 1;
 	uint32 i = 0;
-	if (sample != 0) {
-		for (; i < sample; i++) {
-			if (m_aRequestedQueue[m_nActiveQueue][m_aRequestedOrderList[m_nActiveQueue][i]].m_nFinalPriority >
-			    m_aRequestedQueue[m_nActiveQueue][sample].m_nFinalPriority)
-				break;
-		}
-		if (i < sample)
-			memmove(&m_aRequestedOrderList[m_nActiveQueue][i + 1], &m_aRequestedOrderList[m_nActiveQueue][i], m_nActiveSamples - i - 1);
+	for (; i < retainedCount; ++i) {
+		if (queue[order[i]].m_nFinalPriority > queue[sample].m_nFinalPriority)
+			break;
 	}
-	m_aRequestedOrderList[m_nActiveQueue][i] = sample;
+	if (i < retainedCount)
+		memmove(&order[i + 1], &order[i], (retainedCount - i) * sizeof(*order));
+	order[i] = sample;
 }
 
 #ifdef AUDIO_REFLECTIONS

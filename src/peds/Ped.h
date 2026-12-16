@@ -912,10 +912,18 @@ public:
 	}
 
 	// set by 0482:set_threat_reaction_range_multiplier opcode
+#ifdef SILENTPATCH_FIXES
+	static float nThreatReactionRangeMultiplier;
+#else
 	static uint16 nThreatReactionRangeMultiplier;
+#endif
 
 	// set by 0481:set_enter_car_range_multiplier opcode
+#ifdef SILENTPATCH_FIXES
+	static float nEnterCarRangeMultiplier; // script passes a float (e.g. 1.5)
+#else
 	static uint16 nEnterCarRangeMultiplier;
+#endif
 
 	static bool bNastyLimbsCheat;
 	static bool bPedCheat2;

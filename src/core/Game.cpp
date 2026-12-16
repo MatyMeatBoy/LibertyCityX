@@ -668,6 +668,11 @@ bool CGame::Initialise(const char* datFile)
 bool CGame::ShutDown(void)
 {
 	CReplay::FinishPlayback();
+#ifdef FIX_BUGS
+	// Cutscene teardown needs the player and its animation data.
+	if (CCutsceneMgr::HasLoaded())
+		CCutsceneMgr::DeleteCutsceneData();
+#endif
 	CPlane::Shutdown();
 	CTrain::Shutdown();
 	CSpecialFX::Shutdown();
@@ -837,6 +842,11 @@ void CGame::ShutDownForRestart(void)
 {
 	CReplay::FinishPlayback();
 	CReplay::EmptyReplayBuffer();
+#ifdef FIX_BUGS
+	// Cutscene teardown needs the player and its animation data.
+	if (CCutsceneMgr::HasLoaded())
+		CCutsceneMgr::DeleteCutsceneData();
+#endif
 	DMAudio.DestroyAllGameCreatedEntities();
 	
 	for (int i = 0; i < NUMPLAYERS; i++)

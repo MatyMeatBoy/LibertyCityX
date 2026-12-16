@@ -13,6 +13,34 @@
 #include "AudioScriptObject.h"
 #include "ParticleObject.h"
 #include "Particle.h"
+#include "Weather.h"
+#ifdef RE3_NATIVE_VULKAN
+#include "NativeDevice.h"
+#include "custompipes.h"
+#endif
+
+#ifdef __linux__
+// Diagnostic mask to isolate rain costs on the handheld:
+// 1 2D raindrops, 2 screen droplets, 4 rain streaks, 8 splashes.
+static int RainDiagnosticMask()
+{
+	static const int mask = getenv("RE3_RAIN_DIAG") ? atoi(getenv("RE3_RAIN_DIAG")) : 0;
+	return mask;
+}
+
+static float RainEnvFloat(const char *name, float fallback)
+{
+	const char *v = getenv(name);
+	const float f = v ? (float)atof(v) : fallback;
+	return f > 0.0f && f <= 1.0f ? f : fallback;
+}
+static float RainDropScale() { static const float v = RainEnvFloat("RE3_RAIN_SIZE", 1.0f); return v; }
+static float RainDropDensity() { static const float v = RainEnvFloat("RE3_RAIN_DENSITY", 1.0f); return v; }
+#else
+static float RainDropScale() { return 1.0f; }
+static float RainDropDensity() { return 1.0f; }
+static int RainDiagnosticMask() { return 0; }
+#endif
 #include "soundlist.h"
 #include "debugmenu.h"
 
@@ -1477,6 +1505,157 @@ void CParticle::Update()
 	}
 }
 
+static bool gRainBufferReady;
+
+bool CParticle::IsRainBufferReady() { return gRainBufferReady; }
+
+#ifdef RE3_NATIVE_VULKAN
+static rw::Camera *gRainCamera;
+
+static int32 RainBufferDivisor()
+{
+	static const int32 value = getenv("RE3_RAIN_DIVISOR") ? atoi(getenv("RE3_RAIN_DIVISOR")) : 2;
+	return Clamp(value, 1, 4);
+}
+
+static rw::Camera *GetRainCamera()
+{
+	static bool failed = false;
+	if ( gRainCamera || failed )
+		return gRainCamera;
+	const int32 width = SCREEN_WIDTH / RainBufferDivisor(), height = SCREEN_HEIGHT / RainBufferDivisor();
+	failed = true;
+	rw::Raster *color = rw::Raster::create(width, height, 0, rw::Raster::CAMERATEXTURE);
+	rw::Raster *depth = rw::Raster::create(width, height, 0, rw::Raster::ZBUFFER);
+	rw::Frame *frame = rw::Frame::create();
+	rw::Camera *camera = rw::Camera::create();
+	if ( !color || !depth || !frame || !camera )
+	{
+		if ( camera ) camera->destroy();
+		if ( frame ) frame->destroy();
+		if ( depth ) depth->destroy();
+		if ( color ) color->destroy();
+		return nil;
+	}
+	camera->frameBuffer = color;
+	camera->zBuffer = depth;
+	camera->setFrame(frame);
+	Scene.world->addCamera(camera);
+	failed = false;
+	return gRainCamera = camera;
+}
+
+bool CParticle::RenderRainBuffer()
+{
+	gRainBufferReady = false;
+	// The Neo reflection pass interrupts the scene and then resumes it.
+	re3::vulkan::SetNativeSceneInterrupted(CustomPipes::VehiclePipeSwitch == CustomPipes::VEHICLEPIPE_NEO);
+	static const bool fullResolution = getenv("RE3_RAIN_FULLRES") && atoi(getenv("RE3_RAIN_FULLRES"));
+	tParticleSystemData *psystem = &mod_ParticleSystemManager.m_aParticles[PARTICLE_RAINDROP_2D];
+	if ( fullResolution || !re3::vulkan::NativeDeviceActive() ||
+		(psystem->m_pParticles == nil && CWeather::Rain <= 0.0f) )
+		return false;
+	rw::Camera *camera = GetRainCamera();
+	if ( camera == nil )
+		return false;
+
+	rw::Camera *scene = Scene.camera;
+	rw::Frame *frame = camera->getFrame();
+	frame->matrix = *scene->getFrame()->getLTM();
+	frame->updateObjects();
+	camera->setNearPlane(scene->nearPlane);
+	camera->setFarPlane(scene->farPlane);
+	camera->setViewWindow(&scene->viewWindow);
+	rw::RGBA black = { 0, 0, 0, 0 };
+	camera->clear(&black, rwCAMERACLEARZ|rwCAMERACLEARIMAGE);
+	RwCameraBeginUpdate(camera);
+
+	// Streaks first, as in the direct path. They are faint sheets in front of
+	// the camera, so they don't need the scene depth.
+	CWeather::RenderRainStreaks();
+
+	RwRenderStateSet(rwRENDERSTATETEXTUREADDRESS, (void *)rwTEXTUREADDRESSWRAP);
+	RwRenderStateSet(rwRENDERSTATETEXTUREFILTER, (void *)rwFILTERLINEAR);
+	RwRenderStateSet(rwRENDERSTATEFOGENABLE, (void *)FALSE);
+	RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void *)FALSE);
+	RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void *)TRUE);
+	RwRenderStateSet(rwRENDERSTATESRCBLEND, (void *)rwBLENDONE);
+	RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void *)rwBLENDONE);
+	CSprite::InitSpriteBuffer2D();
+	const float scale = 1.0f / RainBufferDivisor();
+	RwRaster **frames = psystem->m_ppRaster;
+	RwRaster *prevFrame = nil;
+	if ( frames && !(RainDiagnosticMask() & 1) )
+	{
+		for ( CParticle *particle = psystem->m_pParticles; particle; particle = particle->m_pNext )
+		{
+#ifdef PC_PARTICLE
+			if ( particle->m_nAlpha == 0 )
+				continue;
+#endif
+			const float size = particle->m_fSize * 63.0f;
+			const float x = particle->m_vecPosition.x, y = particle->m_vecPosition.y;
+			const float reach = size * 1.42f;
+			if ( x < -reach || y < -reach || x > SCREEN_WIDTH + reach || y > SCREEN_HEIGHT + reach )
+				continue;
+			RwRaster *curFrame = psystem->m_nFinalAnimationFrame != 0 ? frames[particle->m_nCurrentFrame] : *frames;
+			if ( curFrame != prevFrame )
+			{
+				CSprite::FlushSpriteBuffer();
+				RwRenderStateSet(rwRENDERSTATETEXTURERASTER, (void *)curFrame);
+				prevFrame = curFrame;
+			}
+			if ( particle->m_nRotation != 0 )
+				CSprite::RenderBufferedOneXLUSprite2D_Rotate_Dimension(x * scale, y * scale, size * scale, size * scale,
+					particle->m_Color, particle->m_nColorIntensity, (float)particle->m_nRotation, particle->m_nAlpha);
+			else
+				CSprite::RenderBufferedOneXLUSprite2D(x * scale, y * scale, size * scale, size * scale,
+					particle->m_Color, particle->m_nColorIntensity, particle->m_nAlpha);
+		}
+		CSprite::FlushSpriteBuffer();
+	}
+	RwRenderStateSet(rwRENDERSTATETEXTURERASTER, nil);
+	RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void *)TRUE);
+	RwRenderStateSet(rwRENDERSTATESRCBLEND, (void *)rwBLENDSRCALPHA);
+	RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void *)rwBLENDINVSRCALPHA);
+	RwCameraEndUpdate(camera);
+	gRainBufferReady = true;
+	return true;
+}
+
+static void CompositeRainBuffer()
+{
+	static const float xs[4] = { 0.0f, 0.0f, 1.0f, 1.0f };
+	static const float ys[4] = { 0.0f, 1.0f, 1.0f, 0.0f };
+	static RwImVertexIndex indices[6] = { 0, 1, 2, 0, 2, 3 };
+	RwIm2DVertex quad[4];
+	const float recipz = 1.0f / RwCameraGetNearClipPlane(Scene.camera);
+	for ( int32 i = 0; i < 4; i++ )
+	{
+		RwIm2DVertexSetScreenX(&quad[i], xs[i] * SCREEN_WIDTH);
+		RwIm2DVertexSetScreenY(&quad[i], ys[i] * SCREEN_HEIGHT);
+		RwIm2DVertexSetScreenZ(&quad[i], RwIm2DGetNearScreenZ());
+		RwIm2DVertexSetCameraZ(&quad[i], RwCameraGetNearClipPlane(Scene.camera));
+		RwIm2DVertexSetRecipCameraZ(&quad[i], recipz);
+		RwIm2DVertexSetIntRGBA(&quad[i], 255, 255, 255, 255);
+		RwIm2DVertexSetU(&quad[i], xs[i], recipz);
+		// Offscreen passes store their image bottom-up.
+		RwIm2DVertexSetV(&quad[i], 1.0f - ys[i], recipz);
+	}
+	RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void *)FALSE);
+	RwRenderStateSet(rwRENDERSTATETEXTUREADDRESS, (void *)rwTEXTUREADDRESSCLAMP);
+	RwRenderStateSet(rwRENDERSTATETEXTURERASTER, (void *)gRainCamera->frameBuffer);
+	RwRenderStateSet(rwRENDERSTATESRCBLEND, (void *)rwBLENDONE);
+	RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void *)rwBLENDONE);
+	RwIm2DRenderIndexedPrimitive(rwPRIMTYPETRILIST, quad, 4, indices, 6);
+	RwRenderStateSet(rwRENDERSTATETEXTUREADDRESS, (void *)rwTEXTUREADDRESSWRAP);
+	RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void *)TRUE);
+}
+#else
+bool CParticle::RenderRainBuffer() { return false; }
+static void CompositeRainBuffer() {}
+#endif
+
 void CParticle::Render()
 {
 	PUSH_RENDERGROUP("CParticle::Render");
@@ -1502,6 +1681,19 @@ void CParticle::Render()
 		bool particleBanned = false;
 #endif
 		CParticle *particle = psystem->m_pParticles;
+		if ( RainDiagnosticMask() &&
+			(((RainDiagnosticMask() & 1) && psystem->m_Type == PARTICLE_RAINDROP_2D) ||
+			 ((RainDiagnosticMask() & 8) && (psystem->m_Type == PARTICLE_RAIN_SPLASH ||
+			   psystem->m_Type == PARTICLE_RAIN_SPLASHUP || psystem->m_Type == PARTICLE_RAINDROP_SMALL))) )
+			particle = nil;
+		if ( gRainBufferReady && psystem->m_Type == PARTICLE_RAINDROP_2D )
+		{
+			CSprite::FlushSpriteBuffer();
+			CompositeRainBuffer();
+			flags = psystem->Flags & ~(DRAW_OPAQUE | DRAW_DARK);
+			prevFrame = nil;
+			continue;
+		}
 		
 		RwRaster **frames = psystem->m_ppRaster;
 #ifdef PC_PARTICLE
@@ -1576,6 +1768,17 @@ void CParticle::Render()
 				}
 			}
 			
+			float spriteSize = particle->m_fSize * 63.0f;
+			if ( canDraw && psystem->m_Type == PARTICLE_RAINDROP_2D )
+			{
+				static float rainDrawCredit = 0.0f;
+				rainDrawCredit += RainDropDensity();
+				if ( rainDrawCredit >= 1.0f )
+					rainDrawCredit -= 1.0f;
+				else
+					canDraw = false;
+				spriteSize *= RainDropScale();
+			}
 			if ( canDraw && psystem->Flags & DRAWTOP2D )
 			{
 				if ( particle->m_nRotation != 0 )
@@ -1583,8 +1786,8 @@ void CParticle::Render()
 					 CSprite::RenderBufferedOneXLUSprite2D_Rotate_Dimension(
 							particle->m_vecPosition.x,
 							particle->m_vecPosition.y,
-							particle->m_fSize * 63.0f,
-							particle->m_fSize * 63.0f,
+							spriteSize,
+							spriteSize,
 							particle->m_Color,
 							particle->m_nColorIntensity,
 							(float)particle->m_nRotation, //DEGTORAD((float)particle->m_nRotation) ps2
@@ -1595,8 +1798,8 @@ void CParticle::Render()
 					CSprite::RenderBufferedOneXLUSprite2D(
 							particle->m_vecPosition.x,
 							particle->m_vecPosition.y,
-							particle->m_fSize * 63.0f,
-							particle->m_fSize * 63.0f,
+							spriteSize,
+							spriteSize,
 							particle->m_Color,
 							particle->m_nColorIntensity,
 							particle->m_nAlpha);

@@ -186,6 +186,12 @@ psMouseSetPos(RwV2d *pos)
 	SDL_WarpMouseInWindow(PSGLOBAL(window), pos->x, pos->y);
 	PSGLOBAL(lastMousePos.x) = (RwInt32)pos->x;
 	PSGLOBAL(lastMousePos.y) = (RwInt32)pos->y;
+#ifdef FIX_BUGS
+	// The warp reports a motion event. Without this the menu took it for
+	// mouse movement and showed the pointer on handhelds with no mouse.
+	FrontEndMenuManager.m_nMouseTempPosX = FrontEndMenuManager.m_nMousePosX = FrontEndMenuManager.m_nMouseOldPosX = (int32)pos->x;
+	FrontEndMenuManager.m_nMouseTempPosY = FrontEndMenuManager.m_nMousePosY = FrontEndMenuManager.m_nMouseOldPosY = (int32)pos->y;
+#endif
 }
 
 /*
@@ -1340,7 +1346,8 @@ main(int argc, char *argv[])
 
 #ifdef RE3_NATIVE_VULKAN
 	if (re3::vulkan::NativeDeviceActive()) {
-		RsGlobal.maxFPS = 60;
+		const char *panelMode = std::getenv("RE3_VK_PANEL_77");
+		RsGlobal.maxFPS = panelMode && strcmp(panelMode, "1") == 0 ? 77 : 60;
 		fprintf(stderr, "re3 experimental renderer: Vulkan\n");
 	}
 #endif

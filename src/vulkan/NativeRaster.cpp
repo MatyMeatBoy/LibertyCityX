@@ -26,7 +26,8 @@ struct Mip
 {
     int width;
     int height;
-    std::vector<uint8_t> pixels;
+    std::unique_ptr<uint8_t[]> pixels;
+    size_t SizeInBytes() const { return size_t(width) * height * 4; }
     bool written = false;
 };
 
@@ -255,7 +256,7 @@ Raster *CreateRaster(Raster *raster)
     return raster;
 }
 
-rw::uint8 *LockRaster(Raster *raster, rw::int32 level, rw::int32 mode)
+rw::uint8 *LockRasterImpl(Raster *raster, rw::int32 level, rw::int32 mode, bool fullOverwrite)
 {
     auto found = rasters.find(raster);
     if (found == rasters.end() || level < 0 || size_t(level) >= found->second.mips.size() ||
@@ -264,10 +265,14 @@ rw::uint8 *LockRaster(Raster *raster, rw::int32 level, rw::int32 mode)
 
     auto &data = found->second;
     auto &mip = data.mips[level];
-    if (mip.pixels.empty()) {
-        mip.pixels.resize(size_t(mip.width) * mip.height * 4);
-        for (size_t alpha = 3; alpha < mip.pixels.size(); alpha += 4)
-            mip.pixels[alpha] = 255;
+    if (!mip.pixels) {
+        const size_t bytes = mip.SizeInBytes();
+        mip.pixels.reset(new uint8_t[bytes]);
+        if (!fullOverwrite) {
+            std::memset(mip.pixels.get(), 0, bytes);
+            for (size_t alpha = 3; alpha < bytes; alpha += 4)
+                mip.pixels[alpha] = 255;
+        }
     }
     data.locked = level;
     raster->originalWidth = raster->width;
@@ -277,12 +282,37 @@ rw::uint8 *LockRaster(Raster *raster, rw::int32 level, rw::int32 mode)
     raster->width = mip.width;
     raster->height = mip.height;
     raster->stride = mip.width * 4;
-    raster->pixels = mip.pixels.data();
+    raster->pixels = mip.pixels.get();
     if (mode & Raster::LOCKREAD)
         raster->privateFlags |= Raster::PRIVATELOCK_READ;
     if (mode & Raster::LOCKWRITE)
         raster->privateFlags |= Raster::PRIVATELOCK_WRITE;
     return raster->pixels;
+}
+
+rw::uint8 *LockRaster(Raster *raster, rw::int32 level, rw::int32 mode)
+{
+    return LockRasterImpl(raster, level, mode, false);
+}
+
+bool HasTranslucentRgba(const uint8_t *pixels, size_t count)
+{
+    constexpr uint8_t alphaBytes[8] = {0, 0, 0, 255, 0, 0, 0, 255};
+    uint64_t alphaMask;
+    std::memcpy(&alphaMask, alphaBytes, sizeof(alphaMask));
+    while (count >= 8) {
+        uint64_t words[4];
+        std::memcpy(words, pixels, sizeof(words));
+        if ((words[0] & words[1] & words[2] & words[3] & alphaMask) != alphaMask)
+            return true;
+        pixels += sizeof(words);
+        count -= 8;
+    }
+    for (size_t i = 0; i < count; ++i) {
+        if (pixels[4*i + 3] != 255)
+            return true;
+    }
+    return false;
 }
 
 void UnlockRaster(Raster *raster, rw::int32 level)
@@ -300,9 +330,7 @@ void UnlockRaster(Raster *raster, rw::int32 level)
             ++dirtyRasterCount;
         }
         if (level == 0) {
-            data.alpha = false;
-            for (size_t alpha = 3; alpha < mip.pixels.size() && !data.alpha; alpha += 4)
-                data.alpha = mip.pixels[alpha] != 255;
+            data.alpha = HasTranslucentRgba(mip.pixels.get(), mip.SizeInBytes() / 4);
         }
     }
     data.locked = -1;
@@ -343,7 +371,15 @@ rw::bool32 FindRasterFormat(rw::Image *image, rw::int32 type, rw::int32 *width,
     *width = image->width;
     *height = image->height;
     *depth = 32;
-    *format = type | (image->hasAlpha() ? Raster::C8888 : Raster::C888);
+    bool alpha;
+    if (image->depth == 32 && size_t(image->stride) == size_t(image->width) * 4 &&
+        size_t(image->height) <= std::numeric_limits<size_t>::max() / size_t(image->stride))
+        alpha = HasTranslucentRgba(image->pixels, size_t(image->width) * image->height);
+    else if (image->depth == 8 && !HasTranslucentRgba(image->palette, 256))
+        alpha = false;
+    else
+        alpha = image->hasAlpha();
+    *format = type | (alpha ? Raster::C8888 : Raster::C888);
     return 1;
 }
 
@@ -353,7 +389,8 @@ rw::bool32 FromImage(Raster *raster, rw::Image *image)
     if (!SupportedImage(image) || image->width != raster->width || image->height != raster->height)
         return 0;
     const bool acquire = raster->pixels == nullptr;
-    if (acquire && !LockRaster(raster, 0, Raster::LOCKWRITE | Raster::LOCKNOFETCH))
+    // This path fills all four channels of every pixel before unlocking.
+    if (acquire && !LockRasterImpl(raster, 0, Raster::LOCKWRITE | Raster::LOCKNOFETCH, true))
         return 0;
     if (!(raster->privateFlags & Raster::PRIVATELOCK_WRITE))
         return 0;
@@ -367,10 +404,14 @@ rw::bool32 FromImage(Raster *raster, rw::Image *image)
             std::memcpy(output, input, size_t(image->width) * 4);
             continue;
         }
+        if (image->depth == 8) {
+            for (int x = 0; x < image->width; ++x)
+                std::memcpy(output + 4*x, image->palette + 4*input[x], 4);
+            continue;
+        }
         for (int x = 0; x < image->width; ++x, input += image->bpp, output += 4) {
             switch (image->depth) {
             case 4:
-            case 8:
                 std::memcpy(output, image->palette + (*input % (1 << image->depth)) * 4, 4);
                 break;
             case 16: rw::conv_RGBA8888_from_ARGB1555(output, input); break;
@@ -446,6 +487,7 @@ void InstallNativeRasterDriver()
         // Ask the D3D8 reader to expand TXD palettes, including XRGB's unused alpha byte.
         palettedD3D8Rasters = rw::d3d::isP8supported;
         rw::d3d::isP8supported = 0;
+        rw::d3d::useIndexedD3D8Images = 1;
         installed = true;
     }
     auto &driver = *rw::engine->driver[rw::PLATFORM_GL3];
@@ -515,8 +557,8 @@ VkResult UploadNativeRasters(VkPhysicalDevice physical, VkDevice device, VkComma
         for (const auto &mip : data.mips) {
             if (!mip.written)
                 break;
-            source.levels.push_back({mip.pixels.data(), mip.pixels.size(), size_t(mip.width) * 4});
-            bytes += mip.pixels.size();
+            source.levels.push_back({mip.pixels.get(), mip.SizeInBytes(), size_t(mip.width) * 4});
+            bytes += mip.SizeInBytes();
         }
         source.generateMipmaps = source.levels.size() == 1 && data.mips.size() > 1 &&
                                  (entry.first->format & Raster::AUTOMIPMAP);
@@ -674,6 +716,7 @@ void ReleaseNativeRasters()
 {
     if (installed) {
         rw::d3d::isP8supported = palettedD3D8Rasters;
+        rw::d3d::useIndexedD3D8Images = 0;
         installed = false;
     }
     rasterFrames.clear();

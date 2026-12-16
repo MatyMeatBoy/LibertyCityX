@@ -16,11 +16,13 @@
 #include <cstring>
 #include <memory>
 #include <string>
+#include <utility>
+
+#include "CommandRecorder.h" // last: redirects vkCmd*
 
 namespace re3::vulkan {
 namespace {
 
-constexpr uint32_t PanelRefreshMilliHz = 59936;
 constexpr unsigned ProbeFrameCount = 90;
 
 struct ImmediateFrame {
@@ -126,8 +128,10 @@ int System(rw::DeviceReq request, void *argument, rw::int32 index)
         const char *overlap = std::getenv("RE3_VK_FRAMES_IN_FLIGHT");
         const unsigned frameSlots = overlap && std::strcmp(overlap, "2") == 0 ? 2 : 1;
         context.panel = std::make_unique<Panel>(frameSlots);
+        const char *panelMode = std::getenv("RE3_VK_PANEL_77");
+        const bool highRefresh = panelMode && std::strcmp(panelMode, "1") == 0;
         const bool ready = useSDLWindow ? context.panel->OpenWindow(context.window) :
-            context.panel->Open({640, 480}, PanelRefreshMilliHz);
+            context.panel->Open({640, 480}, highRefresh ? 77378 : 59936);
         if (!ready) {
             Fail(useSDLWindow ? "could not open Vulkan window surface" : "could not open direct display");
             Stop();
@@ -176,6 +180,22 @@ int System(rw::DeviceReq request, void *argument, rw::int32 index)
         return 1;
     }
     return 0;
+}
+
+// A raster to fill with the finished frame, after the main pass ends.
+rw::Raster *deferredCapture = nullptr;
+bool mainDepthDiscarded = false;
+bool sceneInterrupted = true;
+
+bool KeepMainDepth()
+{
+    static const bool forced = [] {
+        // Discarding saved no measurable time on Mali-G31; 0 enables it.
+        const char *setting = std::getenv("RE3_VK_DEPTH_STORE");
+        return !setting || std::strcmp(setting, "0") != 0;
+    }();
+    // The Neo reflection pass interrupts the scene and then resumes it.
+    return forced || sceneInterrupted;
 }
 
 bool CameraIsOffscreen(const rw::Camera *camera)
@@ -289,7 +309,14 @@ void BeginPass(rw::Camera *camera, const rw::RGBA *color, rw::uint32 flags, bool
     depth.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
     depth.loadOp = (flags & rw::Camera::CLEARZ) ? VK_ATTACHMENT_LOAD_OP_CLEAR :
         loadExisting ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-    depth.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    // Only 2D drawing follows an interruption of the main pass. Writing its
+    // depth out of tile memory is wasted; a resumed pass starts with far depth.
+    if (!offscreen && depthView) {
+        if (loadExisting && mainDepthDiscarded && depth.loadOp == VK_ATTACHMENT_LOAD_OP_LOAD)
+            depth.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+        mainDepthDiscarded = !KeepMainDepth();
+    }
+    depth.storeOp = offscreen || mainDepthDiscarded ? VK_ATTACHMENT_STORE_OP_DONT_CARE : VK_ATTACHMENT_STORE_OP_STORE;
     depth.clearValue.depthStencil = {1.0f, 0};
     VkRenderingInfo rendering{VK_STRUCTURE_TYPE_RENDERING_INFO};
     rendering.renderArea = {{0, 0}, extent};
@@ -327,6 +354,14 @@ void ShowRaster(rw::Raster *raster, rw::uint32)
     if (!context.frameAcquired || !raster || raster->type != rw::Raster::CAMERA)
         return;
     EndPass();
+    if (auto *destination = std::exchange(deferredCapture, nullptr)) {
+        auto &panel = *context.panel;
+        const auto extent = panel.Extent();
+        if (panel.SupportsColorCopy() && CopyNativeCameraRaster(destination, panel.PhysicalDevice(), panel.Device(),
+                panel.Commands(), panel.ColorImage(), panel.Format(), VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                {{0, 0}, extent}, {0, 0}) != VK_SUCCESS)
+            Fail("could not capture the finished frame");
+    }
     context.frameAcquired = false;
     const bool presented = context.panel->Present();
     RecordNativeWorldFrame(context.gameplay, presented);
@@ -688,6 +723,16 @@ bool NativeDeviceActive()
 bool NativeDeviceFailed()
 {
     return context.failed;
+}
+
+void SetNativeSceneInterrupted(bool interrupted)
+{
+    sceneInterrupted = interrupted;
+}
+
+void CaptureNativeFrameAtEnd(rw::Raster *destination)
+{
+    deferredCapture = destination;
 }
 
 void SetNativeGameplay(bool gameplay)

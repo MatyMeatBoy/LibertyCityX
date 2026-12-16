@@ -114,6 +114,7 @@ if [[ ! -r "$game_dir/models/gta3.img" || ! -r "$game_dir/data/gta3.dat" ]]; the
     exit 1
 fi
 
+export RE3_VK_PANEL_77=0
 if [[ -x "$drm" ]]; then
     panel_dir=$(mktemp -d "${TMPDIR:-/tmp}/gta3-panel.XXXXXX") || exit 1
     panel_state=$panel_dir/estado

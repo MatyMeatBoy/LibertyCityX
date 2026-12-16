@@ -69,12 +69,10 @@ enum
 enum
 {
 	BUTTON_NONE = -1,
-#if 0 // unused
 	BUTTON_UP,
 	BUTTON_DOWN,
 	BUTTON_LEFT,
 	BUTTON_RIGHT,
-#endif
 	BUTTON_CROSS,
 	BUTTON_CIRCLE,
 	BUTTON_SQUARE,
@@ -85,6 +83,12 @@ enum
 	BUTTON_R1,
 	BUTTON_R2,
 	BUTTON_R3,
+	BUTTON_SELECT,
+	BUTTON_START,
+	BUTTON_LEFT_STICK,
+	BUTTON_RIGHT_STICK,
+	BUTTON_RIGHT_STICK_UP,
+	BUTTON_RIGHT_STICK_DOWN,
 	MAX_BUTTON_ICONS
 };
 #endif // BUTTON_ICONS
@@ -110,6 +114,7 @@ public:
 	static int PS2Symbol;
 
 	static void LoadButtons(const char *txdPath);
+	static int GetButtonIconForToken(wchar token);
 	static void DrawButton(float x, float y);
 #endif // BUTTON_ICONS
 

@@ -2532,7 +2532,10 @@ CloneAtomicToFrameCB(RwObject *frame, void *data)
 	RpAtomic *newAtomic = RpAtomicClone((RpAtomic*)frame);
 	RpAtomicSetFrame(newAtomic, (RwFrame*)data);
 	RpClumpAddAtomic(flyingClumpTemp, newAtomic);
+#ifndef SILENTPATCH_FIXES
+	// keep the cloned LOD render callback so detached limbs don't draw hi and lo LOD at once
 	CVisibilityPlugins::SetAtomicRenderCallback(newAtomic, nil);
+#endif
 	return frame;
 }
 

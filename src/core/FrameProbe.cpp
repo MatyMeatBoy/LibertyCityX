@@ -10,6 +10,7 @@
 #include "Pad.h"
 #include "PlayerInfo.h"
 #include "PlayerPed.h"
+#include "Renderer.h"
 #include "Script.h"
 #include "Streaming.h"
 #include "Timer.h"
@@ -40,6 +41,8 @@ struct Sample {
 	uint32 cdWaitCount;
 	int32 streamPending;
 	uint64 renderList, sceneDraw;
+	uint64 frameBegin, effects, postFx, hud;
+	float lodScale;
 	uint64 presentEnd;
 	uint32 collisionSteps, collisionChecks, collisionRollbacks;
 	uint32 collisionEarlyRollbacks;
@@ -103,7 +106,8 @@ struct Trace {
 				"accelerate,brake,steering,stream_ns,cd_wait_ns,cd_wait_count,stream_pending,"
 				"render_list_ns,scene_draw_ns,present_end_ns,collision_steps,collision_checks,collision_rollbacks,"
 				"collision_early_rollbacks,collision_blocker_type,collision_blocker_model,"
-				"stream_request_ns,stream_evict_ns,stream_load_ns,stream_model_ns,stream_txd_ns,stream_make_space_ns,stream_dispatch_ns");
+				"stream_request_ns,stream_evict_ns,stream_load_ns,stream_model_ns,stream_txd_ns,stream_make_space_ns,stream_dispatch_ns,"
+				"frame_begin_ns,effects_ns,postfx_ns,hud_ns,lod_scale");
 		if (coverage)
 			fputs(",zone,level,clock_minutes,weather_from,weather_to,weather_blend,rain,fog,weapon,weapon_use_mask,explosion_mask,explosion_count,stock_vehicle_render_mask,driven_vehicle,remote_vehicle,district", file);
 		fputc('\n', file);
@@ -127,6 +131,9 @@ struct Trace {
 					uint64_t(s.streamRequest), uint64_t(s.streamEvict), uint64_t(s.streamLoad));
 			fprintf(file, ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64,
 					uint64_t(s.streamModel), uint64_t(s.streamTxd), uint64_t(s.streamMakeSpace), uint64_t(s.streamDispatch));
+			fprintf(file, ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64,
+					uint64_t(s.frameBegin), uint64_t(s.effects), uint64_t(s.postFx), uint64_t(s.hud));
+			fprintf(file, ",%.3f", s.lodScale);
 			if (coverage)
 				fprintf(file, ",%d,%d,%d,%d,%d,%.5f,%.5f,%.5f,%d,%u,%u,%u,%" PRIu64 ",%d,%d,%s",
 					s.zone, s.level, s.clockMinutes, s.weatherFrom, s.weatherTo,
@@ -242,6 +249,18 @@ FrameProbe::Section::~Section()
 	case Phase::SceneDraw:
 		probe->sceneDrawNs += elapsed;
 		break;
+	case Phase::FrameBegin:
+		probe->frameBeginNs += elapsed;
+		break;
+	case Phase::Effects:
+		probe->effectsNs += elapsed;
+		break;
+	case Phase::PostFx:
+		probe->postFxNs += elapsed;
+		break;
+	case Phase::Hud:
+		probe->hudNs += elapsed;
+		break;
 	}
 }
 
@@ -318,6 +337,11 @@ FrameProbe::~FrameProbe()
 	s.streamTxd = streamTxdNs;
 	s.streamMakeSpace = streamMakeSpaceNs;
 	s.streamDispatch = streamDispatchNs;
+	s.frameBegin = frameBeginNs;
+	s.effects = effectsNs;
+	s.postFx = postFxNs;
+	s.hud = hudNs;
+	s.lodScale = CRenderer::GetLodDistScale();
 	s.cdWait = cdWaitNs;
 	s.cdWaitCount = cdWaitCount;
 	s.streamPending = streamPending;

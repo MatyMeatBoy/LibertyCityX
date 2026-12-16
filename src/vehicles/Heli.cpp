@@ -37,6 +37,29 @@ enum
 	HELI_STATUS_HOVER2,
 };
 
+#ifdef SILENTPATCH_FIXES
+// Chopper/escape used the ped col model, whose 1.25 bounding sphere made them pop out
+// at the screen edges. Keep the ped spheres, give it chopper-sized bounds (SilentPatch values).
+static CColModel s_colModelChopper;
+
+static CColModel*
+GetChopperColModel(void)
+{
+	if(s_colModelChopper.spheres == nil){
+		s_colModelChopper.boundingSphere.Set(8.5f, CVector(0.0f, -1.75f, 0.73f));
+		s_colModelChopper.boundingBox.Set(CVector(-2.18f, -8.52f, -0.67f), CVector(2.18f, 4.58f, 2.125f));
+		s_colModelChopper.numSpheres = CTempColModels::ms_colModelPed1.numSpheres;
+		s_colModelChopper.spheres = CTempColModels::ms_colModelPed1.spheres;
+		s_colModelChopper.ownsCollisionVolumes = false;
+		s_colModelChopper.level = LEVEL_GENERIC;
+	}
+	return &s_colModelChopper;
+}
+#define HELI_COL_MODEL (*GetChopperColModel())
+#else
+#define HELI_COL_MODEL CTempColModels::ms_colModelPed1
+#endif
+
 CHeli *CHeli::pHelis[NUM_HELIS];
 int16 CHeli::NumRandomHelis;
 uint32 CHeli::TestForNewRandomHelisTimer;
@@ -651,7 +674,12 @@ CHeli::PreRenderAlways(void)
 			80*m_fSearchLightIntensity, 80*m_fSearchLightIntensity, 80*m_fSearchLightIntensity, 80*m_fSearchLightIntensity,
 			50.0f, true, 1.0f);
 
+#ifdef SILENTPATCH_FIXES
+		// searchlight corona on the chopper's nose instead of 7 m in front of it
+		CVector front = GetMatrix() * CVector(0.0f, 3.0f, -1.25f);
+#else
 		CVector front = GetMatrix() * CVector(0.0f, 7.0f, 0.0f);
+#endif
 		CVector toPlayer = FindPlayerCoors() - front;
 		toPlayer.Normalise();
 		float intensity = m_fSearchLightIntensity*sq(CTimeCycle::GetSpriteBrightness());
@@ -779,8 +807,8 @@ CHeli::InitHelis(void)
 		pHelis[i] = nil;
 
 #if GTA_VERSION >= GTA3_PS2_160
-	((CVehicleModelInfo*)CModelInfo::GetModelInfo(MI_ESCAPE))->SetColModel(&CTempColModels::ms_colModelPed1);
-	((CVehicleModelInfo*)CModelInfo::GetModelInfo(MI_CHOPPER))->SetColModel(&CTempColModels::ms_colModelPed1);
+	((CVehicleModelInfo*)CModelInfo::GetModelInfo(MI_ESCAPE))->SetColModel(&HELI_COL_MODEL);
+	((CVehicleModelInfo*)CModelInfo::GetModelInfo(MI_CHOPPER))->SetColModel(&HELI_COL_MODEL);
 #endif
 }
 
@@ -793,9 +821,9 @@ CHeli::GenerateHeli(bool catalina)
 
 #if GTA_VERSION < GTA3_PS2_160
 	if(catalina)
-		((CVehicleModelInfo*)CModelInfo::GetModelInfo(MI_ESCAPE))->SetColModel(&CTempColModels::ms_colModelPed1);
+		((CVehicleModelInfo*)CModelInfo::GetModelInfo(MI_ESCAPE))->SetColModel(&HELI_COL_MODEL);
 	else
-		((CVehicleModelInfo*)CModelInfo::GetModelInfo(MI_CHOPPER))->SetColModel(&CTempColModels::ms_colModelPed1);
+		((CVehicleModelInfo*)CModelInfo::GetModelInfo(MI_CHOPPER))->SetColModel(&HELI_COL_MODEL);
 #endif
 
 	if(catalina)
@@ -960,7 +988,7 @@ CHeli::UpdateHelis(void)
 			TestForNewRandomHelisTimer = CTimer::GetTimeInMilliseconds() + 50000;
 		}else if(pHelis[i] && pHelis[i]->m_heliStatus == HELI_STATUS_SHOT_DOWN && CTimer::GetTimeInMilliseconds()+7000 > pHelis[i]->m_nExplosionTimer){
 			// First part of explosion
-			if(CTimer::GetPreviousTimeInMilliseconds()+7000 < pHelis[i]->m_nExplosionTimer){
+			if(CTimer::GetPreviousTimeInMilliseconds()+7000 <= pHelis[i]->m_nExplosionTimer){
 				pHelis[i]->SpawnFlyingComponent(HELI_BACKROTOR);
 				pHelis[i]->SpawnFlyingComponent(HELI_TAIL);
 				pHelis[i]->m_fAngularSpeed *= -2.5f;
@@ -971,7 +999,7 @@ CHeli::UpdateHelis(void)
 				CVector pos = pHelis[i]->GetPosition() - 2.5f*pHelis[i]->GetForward();
 				CExplosion::AddExplosion(nil, nil, EXPLOSION_HELI, pos, 0);
 			}else
-				pHelis[i]->m_fAngularSpeed *= 1.03f;
+				pHelis[i]->m_fAngularSpeed *= Pow(1.03f, CTimer::GetTimeStepFix());
 		}
 	}
 

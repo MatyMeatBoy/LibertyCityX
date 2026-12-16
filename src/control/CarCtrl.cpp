@@ -352,11 +352,14 @@ CCarCtrl::GenerateOneRandomCar(uint32 trafficFrame)
 			pVehicle->AutoPilot.m_nDrivingStyle = DRIVINGSTYLE_STOP_FOR_CARS;
 			pVehicle->AutoPilot.m_nCarMission = MISSION_CRUISE;
 		}
+#ifndef SILENTPATCH_FIXES
+		// SilentPatch keeps the carcols colours: dark grey with unpainted bumpers
 		if (carModel == MI_FBICAR){
 			pVehicle->m_currentColour1 = 0;
 			pVehicle->m_currentColour2 = 0;
 			/* FBI cars are gray in carcols, but we want them black if they going after player. */
 		}
+#endif
 	default:
 		break;
 	}

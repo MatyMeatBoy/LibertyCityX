@@ -237,12 +237,20 @@ int8 CRunningScript::ProcessCommands1000To1099(int32 command)
 		CollectParameters(&m_nIp, 1);
 		CRecordDataForChase::RemoveCarFromChase(ScriptParams[0]);
 		return 0;
+#ifdef SILENTPATCH_FIXES
+	// no German/French censorship in the mission script
+	case COMMAND_IS_FRENCH_GAME:
+	case COMMAND_IS_GERMAN_GAME:
+		UpdateCompareFlag(false);
+		return 0;
+#else
 	case COMMAND_IS_FRENCH_GAME:
 		UpdateCompareFlag(CGame::frenchGame);
 		return 0;
 	case COMMAND_IS_GERMAN_GAME:
 		UpdateCompareFlag(CGame::germanGame);
 		return 0;
+#endif
 	case COMMAND_CLEAR_MISSION_AUDIO:
 		DMAudio.ClearMissionAudio();
 		return 0;

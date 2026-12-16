@@ -47,6 +47,31 @@
 #define BIGMESSAGE_Y 84.0f
 #endif
 
+#ifdef SILENTPATCH_FIXES
+// Script sprites/rectangles are authored for 640x448: scale them like SilentPatch (no aspect correction).
+// Rect comes in already flipped (left, bottom, right, top).
+static CRect
+ScaleScriptRect(const CRect &r)
+{
+	const float sx = SCREEN_WIDTH / 640.0f;
+	const float sy = SCREEN_HEIGHT / 448.0f;
+	return CRect(r.left * sx, r.top * sy, r.right * sx, r.bottom * sy);
+}
+
+static void
+DrawScriptSprite(CSprite2d &sprite, const CRect &rect, const CRGBA &col)
+{
+	// script sprites get bilinear filtering
+	RwRenderStateSet(rwRENDERSTATETEXTUREFILTER, (void*)rwFILTERLINEAR);
+	sprite.Draw(ScaleScriptRect(rect), col);
+}
+#define SCRIPT_SPRITE_DRAW(sprite, rect, col) DrawScriptSprite(sprite, rect, col)
+#define SCRIPT_RECT_DRAW(rect, col) CSprite2d::DrawRect(ScaleScriptRect(rect), col)
+#else
+#define SCRIPT_SPRITE_DRAW(sprite, rect, col) (sprite).Draw(rect, col)
+#define SCRIPT_RECT_DRAW(rect, col) CSprite2d::DrawRect(rect, col)
+#endif
+
 #ifdef FIX_BUGS
 #define TIMER_RIGHT_OFFSET 34.0f // Taken from VC frenzy timer
 #define BIGMESSAGE_Y_OFFSET 18.0f
@@ -542,6 +567,26 @@ void CHud::Draw()
 		/*
 			DrawWeaponIcon
 		*/
+#ifdef SILENTPATCH_FIXES
+		// Icon UVs were off by a pixel in the top left corner and the filter depended on
+		// whatever was drawn before: full 0..1 UVs, always bilinear.
+		RwRenderStateSet(rwRENDERSTATETEXTUREFILTER, (void*)rwFILTERLINEAR);
+		Sprites[WeaponType].Draw(
+			CRect(
+				SCREEN_SCALE_FROM_RIGHT(WEAPON_X),
+				SCREEN_SCALE_Y(27.0f),
+				SCREEN_SCALE_FROM_RIGHT(WEAPON_X)+SCREEN_SCALE_X(64.0f),
+				SCREEN_SCALE_Y(27.0f)+SCREEN_SCALE_Y(64.0f)),
+			CRGBA(255, 255, 255, 255),
+			0.0f,
+			0.0f,
+			1.0f,
+			0.0f,
+			0.0f,
+			1.0f,
+			1.0f,
+			1.0f);
+#else
 		Sprites[WeaponType].Draw(
 			CRect(
 				SCREEN_SCALE_FROM_RIGHT(WEAPON_X),
@@ -557,6 +602,7 @@ void CHud::Draw()
 			1.0f,
 			1.0f,
 			1.0f);
+#endif
 		
 		CFont::SetBackgroundOff();
 		CFont::SetScale(SCREEN_SCALE_X(0.4f), SCREEN_SCALE_Y(0.6f));
@@ -1160,7 +1206,7 @@ void CHud::Draw()
 						IntroRect.m_sRect.right,
 						IntroRect.m_sRect.top );
 
-					CTheScripts::ScriptSprites[IntroRect.m_nTextureId].Draw(rect, IntroRect.m_sColor);
+					SCRIPT_SPRITE_DRAW(CTheScripts::ScriptSprites[IntroRect.m_nTextureId], rect, IntroRect.m_sColor);
 				}
 				else {
 					CRect rect (
@@ -1169,7 +1215,7 @@ void CHud::Draw()
 						IntroRect.m_sRect.right,
 						IntroRect.m_sRect.top );
 
-					CSprite2d::DrawRect(rect, IntroRect.m_sColor);
+					SCRIPT_RECT_DRAW(rect, IntroRect.m_sColor);
 				}
 			}
 		}
@@ -1195,9 +1241,25 @@ void CHud::Draw()
 			CFont::PrintOutlinedString(rectWidth / 2.0f + radarBulge, SCREEN_SCALE_Y(4.0f) + SCREEN_SCALE_FROM_BOTTOM(48.0f) - SCREEN_SCALE_Y(1), m_Message,
 				2.0f, true, CRGBA(0, 0, 0, 255));
 #else
+#ifdef SILENTPATCH_FIXES
+			// SilentPatch subtitle fixes: in gameplay leave room for the whole radar and go up
+			// one line so the third line isn't cut; in cutscenes (no radar) center on screen.
+			float radarBulge, rectWidth, subsExtraY;
+			if (TheCamera.m_WideScreenOn) {
+				rectWidth = SCREEN_WIDTH - SCREEN_SCALE_X(50.0f);
+				radarBulge = (SCREEN_WIDTH - rectWidth) / 2.0f;
+				subsExtraY = 0.0f;
+			} else {
+				radarBulge = SCREEN_SCALE_X(RADAR_LEFT + RADAR_WIDTH + 4.0f) + SCREEN_SCALE_X(8.0f);
+				rectWidth = SCREEN_SCALE_FROM_RIGHT(50.0f - RADAR_LEFT) - SCREEN_SCALE_X(8.0f) - radarBulge;
+				subsExtraY = SCREEN_SCALE_Y_PC(1.12f) * 20.0f;
+			}
+#else
 			float radarBulge = SCREEN_SCALE_X(40.0f) + SCREEN_SCALE_X(8.0f);
 			float rectWidth = SCREEN_SCALE_FROM_RIGHT(50.0f) - SCREEN_SCALE_X(8.0f) - radarBulge;
-			
+			const float subsExtraY = 0.0f;
+#endif
+
 			CFont::SetCentreSize(rectWidth);
 
 			const int16 shadow = 1;
@@ -1206,7 +1268,7 @@ void CHud::Draw()
 			CFont::SetColor(CRGBA(235, 235, 235, 255));
 
 			// I'm not sure shadow substaction was intentional here, might be a leftover if CFont::PrintString was used for a shadow draw call
-			CFont::PrintString(rectWidth / 2.0f + radarBulge - SCREEN_SCALE_X_FIX(shadow), SCREEN_SCALE_Y_PC(4.0f) + SCREEN_SCALE_FROM_BOTTOM(SUBS_Y) - SCREEN_SCALE_Y_FIX(shadow), m_Message);
+			CFont::PrintString(rectWidth / 2.0f + radarBulge - SCREEN_SCALE_X_FIX(shadow), SCREEN_SCALE_Y_PC(4.0f) + SCREEN_SCALE_FROM_BOTTOM(SUBS_Y) - SCREEN_SCALE_Y_FIX(shadow) - subsExtraY, m_Message);
 			CFont::SetDropShadowPosition(0);
 #endif // #ifdef XBOX_SUBTITLES
 		}
@@ -1480,10 +1542,10 @@ void CHud::DrawAfterFade()
 
 			// Yeah, top and bottom changed place. R* vision
 			if (rectangle.m_nTextureId >= 0) {
-				CTheScripts::ScriptSprites[rectangle.m_nTextureId].Draw(CRect(rectangle.m_sRect.left, rectangle.m_sRect.bottom,
+				SCRIPT_SPRITE_DRAW(CTheScripts::ScriptSprites[rectangle.m_nTextureId], CRect(rectangle.m_sRect.left, rectangle.m_sRect.bottom,
 					rectangle.m_sRect.right, rectangle.m_sRect.top), rectangle.m_sColor);
 			} else {
-				CSprite2d::DrawRect(CRect(rectangle.m_sRect.left, rectangle.m_sRect.bottom,
+				SCRIPT_RECT_DRAW(CRect(rectangle.m_sRect.left, rectangle.m_sRect.bottom,
 					rectangle.m_sRect.right, rectangle.m_sRect.top), rectangle.m_sColor);
 			}
 		}

@@ -8,6 +8,9 @@
 #include <fstream>
 #include <vector>
 
+#include "PipelineCache.h"
+#include "CommandRecorder.h" // last: redirects vkCmd*
+
 namespace re3::vulkan {
 namespace {
 
@@ -296,11 +299,24 @@ bool Immediate::CreatePipeline(const char *vertexSpv, const char *fragmentSpv, b
         return false;
     pipelineDepth = depthTest;
     pipelineSpatial = spatial;
-    for (unsigned i = VK_PRIMITIVE_TOPOLOGY_POINT_LIST; i <= VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN; ++i) {
-        if ((allPrimitives || i == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST) && !Pipeline(VkPrimitiveTopology(i), {}))
-            return false;
-    }
-    return true;
+    if (!allPrimitives)
+        return Pipeline(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, {}) != VK_NULL_HANDLE;
+
+    // Warm the HUD, radar mask, corona and rain states before the first draw.
+    // Other topologies and blends are created on demand.
+    constexpr ImmediateBlend sourceAlpha{true, VK_BLEND_FACTOR_SRC_ALPHA,
+        VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, VK_BLEND_FACTOR_SRC_ALPHA};
+    constexpr ImmediateBlend additive{true, VK_BLEND_FACTOR_ONE,
+        VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ONE};
+    constexpr ImmediateBlend mask{true, VK_BLEND_FACTOR_ZERO,
+        VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ZERO};
+    return Pipeline(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN, {false}) &&
+           Pipeline(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN, sourceAlpha) &&
+           Pipeline(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, sourceAlpha) &&
+           Pipeline(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN, additive) &&
+           Pipeline(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, additive) &&
+           Pipeline(VK_PRIMITIVE_TOPOLOGY_LINE_LIST, additive) &&
+           Pipeline(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN, mask);
 }
 
 VkPipeline Immediate::Pipeline(VkPrimitiveTopology topology, ImmediateBlend state)
@@ -387,7 +403,7 @@ VkPipeline Immediate::Pipeline(VkPrimitiveTopology topology, ImmediateBlend stat
     dynamic.pDynamicStates = states;
     info.pDynamicState = &dynamic;
     VkPipeline pipeline{};
-    if (!Check(vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &info, nullptr, &pipeline), "immediate pipeline"))
+    if (!Check(vkCreateGraphicsPipelines(device, SharedPipelineCache::Get().Handle(device, panel.PhysicalDevice()), 1, &info, nullptr, &pipeline), "immediate pipeline"))
         return VK_NULL_HANDLE;
     pipelines.emplace(key, pipeline);
     return pipeline;

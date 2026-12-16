@@ -98,6 +98,8 @@ struct CdReadInfo
 	int8 nThreadStatus; // 0: created 1:priority set up 2:abort now
 	pthread_t pChannelThread;
 	sem_t *pStartSemaphore;
+#else
+	bool bQueued;
 #endif
 	sem_t *pDoneSemaphore; // used for CdStreamSync
 	int32 hFile;
@@ -113,9 +115,18 @@ char *gImgNames[MAX_CDIMAGES];
 #ifndef ONE_THREAD_PER_CHANNEL
 pthread_t _gCdStreamThread;
 sem_t *gCdStreamSema; // released when we have new thing to read(so channel is set)
-int8 gCdStreamThreadStatus; // 0: created 1:priority set up 2:abort now
+static bool gCdStreamStopping;
 Queue gChannelRequestQ;
 bool _gbCdStreamOverlapped;
+// Guards the queue and every CdReadInfo. The old unsynchronised flags could
+// lose the completion signal on ARM and leave the game waiting forever.
+static pthread_mutex_t gCdStreamMutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t gCdStreamDone = PTHREAD_COND_INITIALIZER;
+struct CdStreamLock
+{
+	CdStreamLock() { pthread_mutex_lock(&gCdStreamMutex); }
+	~CdStreamLock() { pthread_mutex_unlock(&gCdStreamMutex); }
+};
 #endif
 
 CdReadInfo *gpReadInfo;
@@ -185,7 +196,7 @@ CdStreamInitThread(void)
 
 #ifndef ONE_THREAD_PER_CHANNEL
 	debug("Using one streaming thread for all channels\n");
-	gCdStreamThreadStatus = 0;
+	gCdStreamStopping = false;
 	status = pthread_create(&_gCdStreamThread, NULL, CdStreamThread, nil);
 
 	if (status == -1)
@@ -274,7 +285,11 @@ CdStreamShutdown(void)
 {
     // Destroying semaphores and free(gpReadInfo) will be done at threads
 #ifndef ONE_THREAD_PER_CHANNEL
-	gCdStreamThreadStatus = 2;
+	{
+		CdStreamLock lock;
+		gCdStreamStopping = true;
+		pthread_cond_broadcast(&gCdStreamDone);
+	}
 	sem_post(gCdStreamSema);
 	pthread_join(_gCdStreamThread, nil);
 #else
@@ -302,9 +317,23 @@ CdStreamRead(int32 channel, void *buffer, uint32 offset, uint32 size)
 	CdReadInfo *pChannel = &gpReadInfo[channel];
 	ASSERT( pChannel != nil );
 
-	if ( pChannel->nSectorsToRead != 0 || pChannel->bReading ) {
+#ifndef ONE_THREAD_PER_CHANNEL
+	bool busy;
+	{
+		CdStreamLock lock;
+		busy = pChannel->nSectorsToRead != 0 || pChannel->bReading;
+		if (busy && pChannel->hFile == hImage - 1 && pChannel->nSectorOffset == _GET_OFFSET(offset) &&
+		    pChannel->nSectorsToRead >= size && pChannel->pBuffer == buffer)
+			return STREAM_SUCCESS;
+	}
+#else
+	const bool busy = pChannel->nSectorsToRead != 0 || pChannel->bReading;
+#endif
+	if ( busy ) {
+#ifdef ONE_THREAD_PER_CHANNEL
 		if (pChannel->hFile == hImage - 1 && pChannel->nSectorOffset == _GET_OFFSET(offset) && pChannel->nSectorsToRead >= size)
 			return STREAM_SUCCESS;
+#endif
 #ifdef FLUSHABLE_STREAMING
 		flushStream[channel] = 1;
 		CdStreamSync(channel);
@@ -313,6 +342,9 @@ CdStreamRead(int32 channel, void *buffer, uint32 offset, uint32 size)
 #endif
 	}
 
+#ifndef ONE_THREAD_PER_CHANNEL
+	CdStreamLock lock;
+#endif
 	pChannel->hFile = hImage - 1;
 	pChannel->nStatus = STREAM_NONE;
 	pChannel->nSectorOffset = _GET_OFFSET(offset);
@@ -321,9 +353,15 @@ CdStreamRead(int32 channel, void *buffer, uint32 offset, uint32 size)
 	pChannel->bLocked = 0;
 
 #ifndef ONE_THREAD_PER_CHANNEL
-	AddToQueue(&gChannelRequestQ, channel);
-	if ( sem_post(gCdStreamSema) != 0 )
-		printf("Signal Sema Error\n");
+	// A cancelled request can still have an entry waiting for the worker.
+	if (!pChannel->bQueued) {
+		if (sem_post(gCdStreamSema) != 0) {
+			pChannel->nSectorsToRead = 0;
+			return STREAM_NONE;
+		}
+		AddToQueue(&gChannelRequestQ, channel);
+		pChannel->bQueued = true;
+	}
 #else
 	if ( sem_post(pChannel->pStartSemaphore) != 0 )
 		printf("Signal Sema Error\n");
@@ -343,7 +381,8 @@ CdStreamGetStatus(int32 channel)
 	if (pChannel->nThreadStatus == 2)
 		return STREAM_NONE;
 #else
-	if (gCdStreamThreadStatus == 2)
+	CdStreamLock lock;
+	if (gCdStreamStopping)
 		return STREAM_NONE;
 #endif
 
@@ -378,6 +417,32 @@ CdStreamSync(int32 channel)
 	CdReadInfo *pChannel = &gpReadInfo[channel];
 	ASSERT( pChannel != nil );
 
+#ifndef ONE_THREAD_PER_CHANNEL
+	CdStreamLock lock;
+#ifdef FLUSHABLE_STREAMING
+	if (flushStream[channel]) {
+		pChannel->nSectorsToRead = 0;
+		if (pChannel->bReading) {
+			pthread_kill(_gCdStreamThread, SIGUSR1);
+#ifdef __linux__
+			FrameProbe::Section profile(FrameProbe::Phase::CdWait);
+#endif
+			while (pChannel->bReading && !gCdStreamStopping)
+				pthread_cond_wait(&gCdStreamDone, &gCdStreamMutex);
+		}
+		flushStream[channel] = false;
+		return STREAM_NONE;
+	}
+#endif
+	if ( pChannel->nSectorsToRead != 0 || pChannel->bReading ) {
+#ifdef __linux__
+		FrameProbe::Section profile(FrameProbe::Phase::CdWait);
+#endif
+		while ((pChannel->nSectorsToRead != 0 || pChannel->bReading) && !gCdStreamStopping)
+			pthread_cond_wait(&gCdStreamDone, &gCdStreamMutex);
+	}
+	return pChannel->nStatus;
+#else
 #ifdef FLUSHABLE_STREAMING
 	if (flushStream[channel]) {
 		pChannel->nSectorsToRead = 0;
@@ -417,6 +482,7 @@ CdStreamSync(int32 channel)
 	pChannel->bReading = false;
 
 	return pChannel->nStatus;
+#endif
 }
 
 void
@@ -461,14 +527,27 @@ void *CdStreamThread(void *param)
 	debug("Created cdstream thread\n");
 
 #ifndef ONE_THREAD_PER_CHANNEL
-	while (gCdStreamThreadStatus != 2) {
-		sem_wait(gCdStreamSema);
+#ifdef __linux__
+	bool prioritySet = false;
+#endif
+	for (;;) {
+		if (sem_wait(gCdStreamSema) != 0)
+			continue;	// interrupted by a late flush signal
 
-		int32 channel = GetFirstInQueue(&gChannelRequestQ);
-		
-		// spurious wakeup
-		if (channel == -1)
+		pthread_mutex_lock(&gCdStreamMutex);
+		if (gCdStreamStopping) {
+			pthread_mutex_unlock(&gCdStreamMutex);
+			break;
+		}
+		const int32 channel = GetFirstInQueue(&gChannelRequestQ);
+		if (channel == -1) {
+			pthread_mutex_unlock(&gCdStreamMutex);
 			continue;
+		}
+		// Always consume the entry that this wakeup pays for. Leaving a flushed
+		// one at the head swallowed the wakeup of the next request.
+		RemoveFirstInQueue(&gChannelRequestQ);
+		gpReadInfo[channel].bQueued = false;
 #else
 	int channel = *((int*)param);
 	while (gpReadInfo[channel].nThreadStatus != 2){
@@ -479,10 +558,18 @@ void *CdStreamThread(void *param)
 		ASSERT( pChannel != nil );
 
 		// spurious wakeup or we sent interrupt signal for flushing
-		if(pChannel->nSectorsToRead == 0)
+		if(pChannel->nSectorsToRead == 0) {
+#ifndef ONE_THREAD_PER_CHANNEL
+			pthread_mutex_unlock(&gCdStreamMutex);
+#endif
 			continue;
+		}
 
 		pChannel->bReading = true;
+#ifndef ONE_THREAD_PER_CHANNEL
+		const CdReadInfo request = *pChannel;
+		pthread_mutex_unlock(&gCdStreamMutex);
+#endif
 
 		// Not standard POSIX :shrug:
 #ifdef __linux__
@@ -490,13 +577,27 @@ void *CdStreamThread(void *param)
 		if (gpReadInfo[channel].nThreadStatus == 0){
 			gpReadInfo[channel].nThreadStatus = 1;
 #else
-		if (gCdStreamThreadStatus == 0){
-			gCdStreamThreadStatus = 1;
+		if (!prioritySet){
+			prioritySet = true;
 #endif
 			pid_t tid = syscall(SYS_gettid);
 			int ret = setpriority(PRIO_PROCESS, tid, getpriority(PRIO_PROCESS, getpid()) + 1);
 		}
 #endif
+#ifndef ONE_THREAD_PER_CHANNEL
+		ASSERT(request.hFile >= 0);
+		ASSERT(request.pBuffer != nil);
+		lseek(request.hFile, (size_t)request.nSectorOffset * (size_t)CDSTREAM_SECTOR_SIZE, SEEK_SET);
+		const bool failed = read(request.hFile, request.pBuffer, request.nSectorsToRead * CDSTREAM_SECTOR_SIZE) == -1;
+
+		pthread_mutex_lock(&gCdStreamMutex);
+		// A flushed request reports STREAM_WAITING so CStreaming ignores its data.
+		pChannel->nStatus = !failed ? STREAM_NONE : pChannel->nSectorsToRead == 0 ? STREAM_WAITING : STREAM_ERROR;
+		pChannel->nSectorsToRead = 0;
+		pChannel->bReading = false;
+		pthread_cond_broadcast(&gCdStreamDone);
+		pthread_mutex_unlock(&gCdStreamMutex);
+#else
 		if ( pChannel->nStatus == STREAM_NONE )
 		{
 			ASSERT(pChannel->hFile >= 0);
@@ -512,10 +613,6 @@ void *CdStreamThread(void *param)
 			}
 		}
 
-#ifndef ONE_THREAD_PER_CHANNEL
-		RemoveFirstInQueue(&gChannelRequestQ);
-#endif
-
 		pChannel->nSectorsToRead = 0;
 		if ( pChannel->bLocked )
 		{
@@ -523,6 +620,7 @@ void *CdStreamThread(void *param)
 			sem_post(pChannel->pDoneSemaphore);
 		}
 		pChannel->bReading = false;
+#endif
 	}
 	char semName[20];
 #ifndef ONE_THREAD_PER_CHANNEL

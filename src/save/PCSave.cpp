@@ -1,6 +1,10 @@
 #define WITHWINDOWS
 #include "common.h"
 #include "crossplatform.h"
+#ifdef __linux__
+#include <string>
+#include <unistd.h>
+#endif
 
 #include "FileMgr.h"
 #include "Font.h"
@@ -44,35 +48,64 @@ C_PcSave::SaveSlot(int32 slot)
 	MakeValidSaveName(slot);
 	PcSaveHelper.nErrorCode = SAVESTATUS_SUCCESSFUL;
 	_psGetUserFilesFolder();
-	int file = CFileMgr::OpenFile(ValidSaveName, "wb");
-	if (file != 0) {
+#ifdef __linux__
+	// Resolve GTA's DOS separators and the spelling of any existing slot.
+	char *resolved = casepath(ValidSaveName, false);
+	const std::string destination = resolved ? resolved : ValidSaveName;
+	free(resolved);
+	std::string temporary = destination + ".tmp.XXXXXX";
+	const int descriptor = mkstemp(&temporary[0]);
+	if (descriptor == -1) {
+		nErrorCode = SAVESTATUS_ERR_SAVE_CREATE;
+		return false;
+	}
+	const char *output = temporary.c_str();
+#else
+	const char *output = ValidSaveName;
+#endif
+
+	int file = CFileMgr::OpenFile(output, "wb");
+	bool saved = false;
+	if (file == 0) {
+		nErrorCode = SAVESTATUS_ERR_SAVE_CREATE;
+	} else {
 #ifdef MISSION_REPLAY
 		if (!IsQuickSave)
 #endif
 			DoGameSpecificStuffBeforeSave();
-		if (GenericSave(file)) {
-			if (!!CFileMgr::CloseFile(file))
-				nErrorCode = SAVESTATUS_ERR_SAVE_CLOSE;
-			return true;
+		saved = GenericSave(file);
+		if (CFileMgr::CloseFile(file) != 0 && saved) {
+			nErrorCode = SAVESTATUS_ERR_SAVE_CLOSE;
+			saved = false;
 		}
-
-		return false;
 	}
-	PcSaveHelper.nErrorCode = SAVESTATUS_ERR_SAVE_CREATE;
-	return false;
+
+#ifdef __linux__
+	const bool synchronized = saved && fsync(descriptor) == 0;
+	const int closeResult = close(descriptor);
+	if (saved && (!synchronized || closeResult != 0 ||
+	              rename(output, destination.c_str()) != 0)) {
+		nErrorCode = SAVESTATUS_ERR_SAVE_CLOSE;
+		saved = false;
+	}
+	if (!saved)
+		unlink(output);
+#endif
+	return saved;
 }
 
 bool
 C_PcSave::PcClassSaveRoutine(int32 file, uint8 *data, uint32 size)
 {
-	CFileMgr::Write(file, (const char*)&size, sizeof(size));
-	if (CFileMgr::GetErrorReadWrite(file)) {
+	if (CFileMgr::Write(file, (const char*)&size, sizeof(size)) != sizeof(size) ||
+	    CFileMgr::GetErrorReadWrite(file)) {
 		nErrorCode = SAVESTATUS_ERR_SAVE_WRITE;
 		strncpy(SaveFileNameJustSaved, ValidSaveName, sizeof(ValidSaveName) - 1);
 		return false;
 	}
 
-	CFileMgr::Write(file, (const char*)data, align4bytes(size));
+	const size_t length = align4bytes(size);
+	const size_t written = CFileMgr::Write(file, (const char*)data, length);
 	CheckSum += (uint8) size;
 	CheckSum += (uint8) (size >> 8);
 	CheckSum += (uint8) (size >> 16);
@@ -80,7 +113,7 @@ C_PcSave::PcClassSaveRoutine(int32 file, uint8 *data, uint32 size)
 	for (int i = 0; i < align4bytes(size); i++) {
 		CheckSum += *data++;
 	}
-	if (CFileMgr::GetErrorReadWrite(file)) {
+	if (written != length || CFileMgr::GetErrorReadWrite(file)) {
 		nErrorCode = SAVESTATUS_ERR_SAVE_WRITE;
 		strncpy(SaveFileNameJustSaved, ValidSaveName, sizeof(ValidSaveName) - 1);
 		return false;

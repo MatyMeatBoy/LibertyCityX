@@ -1,5 +1,6 @@
 #define WITHDINPUT
 #include "common.h"
+#include <cstdlib>
 #include "platform.h"
 #include "crossplatform.h"
 #include "ControllerConfig.h"
@@ -2467,13 +2468,39 @@ wchar *CControllerConfigManager::GetControllerSettingTextMouse(e_ControllerActio
 
 wchar *CControllerConfigManager::GetControllerSettingTextJoystick(e_ControllerAction action)
 {
-	if (m_aSettings[action][JOYSTICK].m_Key == 0) 
+	const int key = m_aSettings[action][JOYSTICK].m_Key;
+	if (key == 0)
 		return NULL;
 
 	static wchar NewStringWithNumber[30];
 
+#if defined GAMEPAD_MENU && defined LIBRW_SDL2
+	// These are the normalized game button IDs returned by MapIdToButtonId.
+	static const char *const labels[][16] = {
+		{"CIRCLE", "CROSS", "SQUARE", "TRIANGLE", "L2", "R2", "L1", "R1", "SELECT", "L3", "R3", "START", "D-PAD UP", "D-PAD RIGHT", "D-PAD DOWN", "D-PAD LEFT"},
+		{"B", "A", "X", "Y", "LT", "RT", "LB", "RB", "VIEW", "LS", "RS", "MENU", "D-PAD UP", "D-PAD RIGHT", "D-PAD DOWN", "D-PAD LEFT"},
+		{"A", "B", "Y", "X", "ZL", "ZR", "L", "R", "-", "LS", "RS", "+", "D-PAD UP", "D-PAD RIGHT", "D-PAD DOWN", "D-PAD LEFT"},
+	};
+	if (key > 0 && key <= ARRAY_SIZE(labels[0])) {
+		int style = FrontEndMenuManager.m_PrefsControllerType;
+		if (style < 0 || style >= ARRAY_SIZE(labels))
+			style = CMenuManager::CONTROLLER_PLAYSTATION;
+		const char *label = labels[style][key - 1];
+#ifdef BUTTON_ICONS
+		static const char *const icons[] = {
+			"~O~", "~X~", "~Q~", "~T~", "~M~", "~V~", "~K~", "~J~",
+			"~E~", "~A~", "~C~", "~S~", "~U~", "~>~", "~D~", "~<~",
+		};
+		if (CFont::GetButtonIconForToken(icons[key - 1][1]) != BUTTON_NONE)
+			label = icons[key - 1];
+#endif
+		AsciiToUnicode(label, NewStringWithNumber);
+		return NewStringWithNumber;
+	}
+#endif
+
 	CMessages::InsertNumberInString(TheText.Get("FEC_JBO"),		// JOY ~1~
-		m_aSettings[action][JOYSTICK].m_Key, -1, -1, -1, -1, -1,
+		key, -1, -1, -1, -1, -1,
 		NewStringWithNumber);
 
 	return NewStringWithNumber;
@@ -2679,7 +2706,7 @@ int32 CControllerConfigManager::GetNumOfSettingsForAction(e_ControllerAction act
 const char *XboxButtons_noIcons[][MAX_CONTROLLERACTIONS] = CONTROLLER_BUTTONS("Y", "B", "A", "X", "LB", "LT", "LS", "RB", "RT", "RS", "BACK");
 
 #ifdef BUTTON_ICONS
-const char *XboxButtons[][MAX_CONTROLLERACTIONS] = CONTROLLER_BUTTONS("~T~", "~O~", "~X~", "~Q~", "~K~", "~M~", "~A~", "~J~", "~V~", "~C~", "BACK");
+const char *XboxButtons[][MAX_CONTROLLERACTIONS] = CONTROLLER_BUTTONS("~T~", "~O~", "~X~", "~Q~", "~K~", "~M~", "~A~", "~J~", "~V~", "~C~", "~E~");
 #endif
 
 
@@ -2700,7 +2727,7 @@ const char *PlayStationButtons_noIcons[][MAX_CONTROLLERACTIONS] =
 
 #ifdef BUTTON_ICONS
 const char *PlayStationButtons[][MAX_CONTROLLERACTIONS] =
-    CONTROLLER_BUTTONS("~T~", "~O~", "~X~", "~Q~", "~K~", "~M~", "~A~", "~J~", "~V~", "~C~", "SELECT");
+    CONTROLLER_BUTTONS("~T~", "~O~", "~X~", "~Q~", "~K~", "~M~", "~A~", "~J~", "~V~", "~C~", "~E~");
 #endif
 
 #undef PS2_TRIANGLE
@@ -2713,7 +2740,7 @@ const char *NintendoSwitchButtons_noIcons[][MAX_CONTROLLERACTIONS] =
 
 #ifdef BUTTON_ICONS
 const char *NintendoSwitchButtons[][MAX_CONTROLLERACTIONS] =
-    CONTROLLER_BUTTONS("~T~", "~O~", "~X~", "~Q~", "~K~", "~M~", "~A~", "~J~", "~V~", "~C~", "-");
+    CONTROLLER_BUTTONS("~T~", "~O~", "~X~", "~Q~", "~K~", "~M~", "~A~", "~J~", "~V~", "~C~", "~E~");
 #endif
 
 #undef CONTROLLER_BUTTONS
@@ -2722,8 +2749,43 @@ const char *NintendoSwitchButtons[][MAX_CONTROLLERACTIONS] =
 void CControllerConfigManager::GetWideStringOfCommandKeys(uint16 action, wchar *text, uint16 leight)
 {
 #ifdef DETECT_PAD_INPUT_SWITCH
-	if (CPad::GetPad(0)->IsAffectedByController) {
+	static const bool handheldPrompts = [] {
+		const char *setting = std::getenv("RE3_CONTROLLER_PROMPTS");
+		return setting && strcmp(setting, "1") == 0;
+	}();
+	if (handheldPrompts || CPad::GetPad(0)->IsAffectedByController) {
 		wchar wstr[16];
+		const int mode = CPad::GetPad(0)->Mode;
+		if (action == GO_FORWARD || action == GO_BACK || action == GO_LEFT || action == GO_RIGHT) {
+			const char *stick = "LS";
+#ifdef BUTTON_ICONS
+			const char *icon = "~H~";
+			if (mode == 0 || mode == 2) {
+				switch (action) {
+				case GO_FORWARD: icon = "~U~"; break;
+				case GO_BACK: icon = "~D~"; break;
+				case GO_LEFT: icon = "~<~"; break;
+				case GO_RIGHT: icon = "~>~"; break;
+				}
+			}
+			if (CFont::GetButtonIconForToken(icon[1]) != BUTTON_NONE)
+				stick = icon;
+#endif
+			AsciiToUnicode(stick, wstr);
+			CMessages::WideStringCopy(text, wstr, leight);
+			return;
+		}
+		if (mode == 3 && (action == VEHICLE_ACCELERATE || action == VEHICLE_BRAKE)) {
+			const char *stick = action == VEHICLE_ACCELERATE ? "RS UP" : "RS DOWN";
+#ifdef BUTTON_ICONS
+			const char *icon = action == VEHICLE_ACCELERATE ? "~F~" : "~G~";
+			if (CFont::GetButtonIconForToken(icon[1]) != BUTTON_NONE)
+				stick = icon;
+#endif
+			AsciiToUnicode(stick, wstr);
+			CMessages::WideStringCopy(text, wstr, leight);
+			return;
+		}
 
 		const char* (*Buttons)[MAX_CONTROLLERACTIONS];
 
@@ -2759,7 +2821,6 @@ void CControllerConfigManager::GetWideStringOfCommandKeys(uint16 action, wchar *
 		}
 #endif
 
-		const int mode = CPad::GetPad(0)->Mode;
 		if (mode >= 0 && mode < ARRAY_SIZE(XboxButtons_noIcons) && action < MAX_CONTROLLERACTIONS && Buttons[mode][action]) {
 			AsciiToUnicode(Buttons[mode][action], wstr);
 			CMessages::WideStringCopy(text, wstr, leight);

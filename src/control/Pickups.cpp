@@ -538,6 +538,14 @@ CPickups::GenerateNewOne(CVector pos, uint32 modelIndex, uint8 type, uint32 quan
 
 			if (slot >= NUMGENERALPICKUPS) return -1;
 		}
+#ifdef SILENTPATCH_FIXES
+		// the reused temporary pickup still owns its object: remove it, don't leak it
+		if (aPickUps[slot].m_pObject) {
+			CWorld::Remove(aPickUps[slot].m_pObject);
+			delete aPickUps[slot].m_pObject;
+			aPickUps[slot].m_pObject = nil;
+		}
+#endif
 	}
 
 	if (slot >= NUMPICKUPS) return -1;

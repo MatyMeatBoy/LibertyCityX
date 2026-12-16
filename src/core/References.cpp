@@ -42,6 +42,16 @@ CEntity::RegisterReference(CEntity **pent)
 	}
 }
 
+// References also point into slots declared as pointers to derived entities.
+// Copy the pointer value without accessing those slots through CEntity **.
+static CEntity *
+ReadEntityReference(const CReference &reference)
+{
+	CEntity *entity;
+	memcpy(&entity, reference.pentity, sizeof(entity));
+	return entity;
+}
+
 // Clear all references to this entity
 void
 CEntity::ResolveReferences(void)
@@ -49,8 +59,10 @@ CEntity::ResolveReferences(void)
 	CReference *ref;
 	// clear pointers to this entity
 	for(ref = m_pFirstReference; ref; ref = ref->next)
-		if(*ref->pentity == this)
-			*ref->pentity = nil;
+		if (ReadEntityReference(*ref) == this) {
+			CEntity *empty = nil;
+			memcpy(ref->pentity, &empty, sizeof(empty));
+		}
 	// free list
 	if(m_pFirstReference){
 		for(ref = m_pFirstReference; ref->next; ref = ref->next)
@@ -69,7 +81,7 @@ CEntity::PruneReferences(void)
 	lastnextp = &m_pFirstReference;
 	for(ref = m_pFirstReference; ref; ref = next){
 		next = ref->next;
-		if(*ref->pentity == this)
+		if (ReadEntityReference(*ref) == this)
 			lastnextp = &ref->next;
 		else{
 			*lastnextp = ref->next;

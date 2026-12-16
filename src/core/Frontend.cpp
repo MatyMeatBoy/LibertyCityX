@@ -3,6 +3,8 @@
 #define WITHDINPUT
 #include "common.h"
 #ifndef PS2_MENU
+#include <cstdlib>
+#include <string>
 #include "crossplatform.h"
 #include "platform.h"
 #include "Frontend.h"
@@ -801,6 +803,11 @@ CMenuManager::CentreMousePointer()
 #elif defined RW_GL3
 #ifdef LIBRW_SDL2
 		SDL_WarpMouseInWindow(PSGLOBAL(window), SCREEN_WIDTH / 2, SCREEN_HEIGHT / 2);
+#ifdef FIX_BUGS
+		// Ignore the warp's own motion event (see psMouseSetPos).
+		FrontEndMenuManager.m_nMouseTempPosX = FrontEndMenuManager.m_nMousePosX = FrontEndMenuManager.m_nMouseOldPosX = SCREEN_WIDTH / 2;
+		FrontEndMenuManager.m_nMouseTempPosY = FrontEndMenuManager.m_nMousePosY = FrontEndMenuManager.m_nMouseOldPosY = SCREEN_HEIGHT / 2;
+#endif
 #else
 		glfwSetCursorPos(PSGLOBAL(window), SCREEN_WIDTH / 2, SCREEN_HEIGHT / 2);
 #endif
@@ -3687,14 +3694,17 @@ CMenuManager::LoadController(int8 type)
 {
 	if (type < 0 || type >= CONTROLLER_STYLE_COUNT)
 		type = CONTROLLER_PLAYSTATION;
+	const char *assetDirectory = std::getenv("RE3_CONTROLLER_ASSETS");
+	const std::string assetPrefix = assetDirectory && *assetDirectory
+		? std::string(assetDirectory) + "/" : "MODELS/";
 #ifdef BUTTON_ICONS
 	static const char *const buttonPaths[] = {
-		"MODELS/PS3BTNS.TXD", "MODELS/X360BTNS.TXD", "MODELS/NSWBTNS.TXD"
+		"ps3btns.txd", "x360btns.txd", "nswbtns.txd"
 	};
-	CFont::LoadButtons(buttonPaths[type]);
+	CFont::LoadButtons((assetPrefix + buttonPaths[type]).c_str());
 #endif
 	static const char *const diagramPaths[] = {
-		nil, "MODELS/FRONTEND_XONE.TXD", "MODELS/FRONTEND_NSW.TXD"
+		nil, "frontend_xone.txd", "frontend_nsw.txd"
 	};
 
 	for (int i = FE_CONTROLLER; i <= FE_ARROWS4; i++)
@@ -3713,7 +3723,8 @@ CMenuManager::LoadController(int8 type)
 		txdSlot = CTxdStore::AddTxdSlot("frontend_controller");
 		if (txdSlot == -1)
 			return;
-		RwStream *stream = RwStreamOpen(rwSTREAMFILENAME, rwSTREAMREAD, diagramPaths[type]);
+		const std::string path = assetPrefix + diagramPaths[type];
+		RwStream *stream = RwStreamOpen(rwSTREAMFILENAME, rwSTREAMREAD, path.c_str());
 		const bool loaded = stream && CTxdStore::LoadTxd(txdSlot, stream);
 		if (stream)
 			RwStreamClose(stream, nil);
