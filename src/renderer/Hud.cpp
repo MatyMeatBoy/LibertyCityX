@@ -1,3 +1,7 @@
+#ifdef __linux__
+#include <unistd.h>
+#endif
+#include "FreeRoamPlus.h"
 #include "common.h"
 
 #include "Camera.h"
@@ -133,6 +137,107 @@ wchar *CHud::m_pZoneName;
 wchar *CHud::m_pLastZoneName;
 wchar *CHud::m_ZoneToPrint;
 wchar CHud::m_Message[256];
+
+#ifdef AUDIO_OAL
+namespace {
+using namespace FreeRoamPlus;
+static FILE *OpenCaptions(const char *path)
+{
+	FILE *file = fopen(path, "rb");
+#ifdef __linux__
+	// A mod manager can replace the working directory with an asset view.
+	if (!file) {
+		char name[4096];
+		ssize_t n = readlink("/proc/self/exe", name, sizeof(name));
+		if (n > 0 && size_t(n) < sizeof(name)) {
+			name[n] = 0;
+			char *slash = strrchr(name, '/');
+			if (slash && slash + 1 - name + strlen(path) < sizeof(name)) {
+				strcpy(slash + 1, path);
+				file = fopen(name, "rb");
+			}
+		}
+	}
+#endif
+	return file;
+}
+
+struct Captions {
+	Table table;
+	Clock station, street;
+	Fade top, bottom, dispatch;
+	Dispatch dispatchText;
+	int language = -1;
+	unsigned lastWord = 0, serial = 0;
+
+	void Load(int lang)
+	{
+		if (language == lang) return;
+		language = lang;
+		FILE *file = lang == CMenuManager::LANGUAGE_SPANISH ? OpenCaptions("FreeRoamPlus/es.tsv") : nullptr;
+		if (!file) file = OpenCaptions("FreeRoamPlus/en.tsv");
+		table.cues.clear();
+		if (file) { table.Read(file); fclose(file); }
+		station = Clock();
+		street = Clock();
+		dispatchText.Reset();
+		serial = 0;
+	}
+
+	void Print(const wchar *line, float y, unsigned alpha, bool box)
+	{
+		wchar text[224];
+		size_t i = 0;
+		while (i + 1 < ARRAY_SIZE(text) && line[i]) { text[i] = line[i]; ++i; }
+		text[i] = 0;
+		CFont::SetAlphaFade(255.0f);
+		CFont::SetJustifyOff();
+		CFont::SetCentreOn();
+		CFont::SetPropOn();
+		CFont::SetFontStyle(FONT_LOCALE(FONT_BANK));
+		CFont::SetScale(SCREEN_SCALE_X_PC(0.43f), SCREEN_SCALE_Y_PC(1.0f));
+		CFont::SetCentreSize(SCREEN_SCALE_X(box ? 378.0f : 390.0f));
+		CFont::SetDropShadowPosition(box ? 0 : 1);
+		CFont::SetDropColor(CRGBA(0, 0, 0, alpha));
+		if (box) {
+			CFont::SetBackgroundOn();
+			CFont::SetBackGroundOnlyTextOn();
+			CFont::SetBackgroundColor(CRGBA(0, 0, 0, alpha * 9 / 10));
+		} else CFont::SetBackgroundOff();
+		int shade = box ? 175 : 235;
+		CFont::SetColor(CRGBA(shade, shade, shade, alpha));
+		CFont::PrintString(SCREEN_WIDTH * 0.5f, SCREEN_SCALE_Y(y), text);
+		CFont::SetBackgroundOff();
+		CFont::SetBackGroundOnlyTextOff();
+		CFont::SetDropShadowPosition(0);
+	}
+
+	void Draw(bool help, bool mission)
+	{
+		Load(FrontEndMenuManager.m_PrefsLanguage);
+		if (table.cues.empty()) return;
+		unsigned now = CTimer::GetTimeInMilliseconds();
+		Frame audio = Sample();
+		if (auto cue = station.At(table, Radio, audio.radio))
+			Print(cue->line, help ? 113 : 54, top.Alpha(now), true);
+		if (auto cue = street.At(table, Ped, audio.ped))
+			Print(cue->line, mission ? 262 : 335, bottom.Alpha(now), false);
+
+		// A single call is assembled from several short clips on one channel.
+		if (now - lastWord > 1150) dispatchText.Reset();
+		if (auto cue = table.Find(Police, audio.police.id, audio.police.ms, -1)) {
+			if (serial != audio.police.serial) {
+				dispatchText.Append(audio.police.id, cue->line, language == CMenuManager::LANGUAGE_SPANISH);
+				serial = audio.police.serial;
+			}
+			lastWord = now;
+		}
+		if (*dispatchText.words) Print(dispatchText.words, help ? 193 : 143, dispatch.Alpha(now), true);
+	}
+};
+static Captions captions;
+}
+#endif
 wchar CHud::m_BigMessage[6][128];
 wchar LastBigMessage[6][128];
 wchar CHud::m_PagerMessage[256];
@@ -209,6 +314,9 @@ struct
 
 void CHud::Initialise()
 {
+#ifdef AUDIO_OAL
+	captions.Load(FrontEndMenuManager.m_PrefsLanguage);
+#endif
 	m_Wants_To_Draw_Hud = true;
 	m_Wants_To_Draw_3dMarkers = true;
 
@@ -1220,6 +1328,11 @@ void CHud::Draw()
 			}
 		}
 
+#ifdef AUDIO_OAL
+		if (FrontEndMenuManager.m_PrefsShowSubtitles && !TheCamera.m_WideScreenOn &&
+		    !CTimer::GetIsPaused() && !m_BigMessage[2][0] && !CReplay::IsPlayingBack())
+			captions.Draw(m_HelpMessageState != 0 || m_HelpMessage[0], m_Message[0] != 0);
+#endif
 		/*
 			DrawSubtitles
 		*/
@@ -1262,10 +1375,12 @@ void CHud::Draw()
 
 			CFont::SetCentreSize(rectWidth);
 
+			static FreeRoamPlus::Fade dialogue;
+			const unsigned alpha = dialogue.Alpha(CTimer::GetTimeInMilliseconds());
 			const int16 shadow = 1;
 			CFont::SetDropShadowPosition(shadow);
-			CFont::SetDropColor(CRGBA(0, 0, 0, 255));
-			CFont::SetColor(CRGBA(235, 235, 235, 255));
+			CFont::SetDropColor(CRGBA(0, 0, 0, alpha));
+			CFont::SetColor(CRGBA(235, 235, 235, alpha));
 
 			// I'm not sure shadow substaction was intentional here, might be a leftover if CFont::PrintString was used for a shadow draw call
 			CFont::PrintString(rectWidth / 2.0f + radarBulge - SCREEN_SCALE_X_FIX(shadow), SCREEN_SCALE_Y_PC(4.0f) + SCREEN_SCALE_FROM_BOTTOM(SUBS_Y) - SCREEN_SCALE_Y_FIX(shadow) - subsExtraY, m_Message);
@@ -1721,12 +1836,12 @@ void CHud::DrawAfterFade()
 
 void CHud::SetMessage(wchar *message)
 {
-	int i = 0;
-	for (i = 0; i < ARRAY_SIZE(m_Message); i++) {
-		if (message[i] == 0)
-			break;
-
-		m_Message[i] = message[i];
+	size_t i = 0;
+	while (message && *message && i + 1 < ARRAY_SIZE(m_Message)) {
+		const wchar c = *message++;
+		if (FrontEndMenuManager.m_PrefsLanguage == CMenuManager::LANGUAGE_SPANISH &&
+		    (c == 0xaf || c == 0xb0)) continue;
+		m_Message[i++] = c;
 	}
 	m_Message[i] = 0;
 }

@@ -303,7 +303,9 @@ cAudioManager::ServicePoliceRadioChannel(uint8 wantedLevel)
 #else
 				SampleManager.SetChannelFrequency(CHANNEL_POLICE_RADIO, freq);
 #endif
-				SampleManager.SetChannelVolume(CHANNEL_POLICE_RADIO, 100);
+				// Give dispatch speech 2 dB of headroom over the opening/closing hiss.
+				const bool hiss = sample >= SFX_POLICE_RADIO_MESSAGE_NOISE_1 && sample <= SFX_POLICE_RADIO_MESSAGE_NOISE_3;
+				SampleManager.SetChannelVolume(CHANNEL_POLICE_RADIO, hiss ? 100 : 126);
 				SampleManager.SetChannelPan(CHANNEL_POLICE_RADIO, 63);
 				SampleManager.SetChannelLoopCount(CHANNEL_POLICE_RADIO, 1);
 #ifndef GTA_PS2

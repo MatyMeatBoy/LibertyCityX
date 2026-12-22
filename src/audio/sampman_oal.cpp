@@ -27,6 +27,7 @@
 #pragma comment( lib, "OpenAL32.lib" )
 #endif
 
+#include "FreeRoamPlus.h"
 #include "common.h"
 #include "crossplatform.h"
 
@@ -103,6 +104,9 @@ int32 nPedSlotSfxAddr[MAX_PEDSFX];
 uint8 nCurrentPedSlot;
 
 CChannel aChannel[NUM_CHANNELS];
+extern ALuint alSources[NUM_CHANNELS];
+static FreeRoamPlus::Voice frVoices[NUM_CHANNELS], frRadio;
+static unsigned frSerial;
 uint8 nChannelVolume[NUM_CHANNELS];
 
 uint32 nStreamLength[TOTAL_STREAMED_SOUNDS];
@@ -1510,6 +1514,7 @@ cSampleManager::InitialiseChannel(uint32 nChannel, uint32 nSfx, uint8 nBank)
 		StopChannel(nChannel);
 	}
 	
+	frVoices[nChannel].id = (nBank == SFX_BANK_PED_COMMENTS || nChannel == CHANNEL_POLICE_RADIO) ? int(nSfx) : -1;
 	aChannel[nChannel].Reset();
 	if ( aChannel[nChannel].HasSource() )
 	{	
@@ -1633,6 +1638,7 @@ cSampleManager::StartChannel(uint32 nChannel)
 {
 	ASSERT( nChannel < NUM_CHANNELS );
 	
+	frVoices[nChannel].serial = ++frSerial;
 	aChannel[nChannel].Start();
 }
 
@@ -1641,6 +1647,7 @@ cSampleManager::StopChannel(uint32 nChannel)
 {
 	ASSERT( nChannel < NUM_CHANNELS );
 	
+	frVoices[nChannel].id = -1;
 	aChannel[nChannel].Stop();
 }
 
@@ -1649,6 +1656,7 @@ cSampleManager::PreloadStreamedFile(uint8 nFile, uint8 nStream)
 {
 	ASSERT( nStream < MAX_STREAMS );
 
+	if (nStream == 0) frRadio.id = -1;
 	if ( nFile < TOTAL_STREAMED_SOUNDS )
 	{
 		CStream *stream = aStream[nStream];
@@ -1704,6 +1712,7 @@ cSampleManager::StartStreamedFile(uint8 nFile, uint32 nPos, uint8 nStream)
 
 	aStream[nStream]->Close();
 
+	if (nStream == 0) frRadio.id = -1;
 	if ( nFile == STREAMED_SOUND_RADIO_MP3_PLAYER )
 	{
 		do
@@ -1823,9 +1832,11 @@ cSampleManager::StartStreamedFile(uint8 nFile, uint32 nPos, uint8 nStream)
 	
 	if ( stream->Setup() ) {
 		if (position != 0)
-			stream->SetPosMS(position);	
+			stream->SetPosMS(position);
 
 		stream->Start();
+		if (nStream == 0 && (nFile <= 8 || nFile == 10))
+			frRadio = {int(nFile), 0, ++frSerial};
 		
 		return TRUE;
 	} else {
@@ -1845,6 +1856,40 @@ cSampleManager::StopStreamedFile(uint8 nStream)
 
 	if ( nStream == 0 )
 		_bIsMp3Active = FALSE;
+}
+
+// Sample actual playback, never the pending station or the requested speech queue.
+FreeRoamPlus::Frame FreeRoamPlus::Sample()
+{
+	Frame frame;
+	if (!aStream[0] || !alcGetCurrentContext()) return frame;
+	if (frRadio.id >= 0 && SampleManager.IsStreamPlaying(0)) {
+		ALfloat volume = 0;
+		alGetSourcef(ALStreamSources[0][0], AL_GAIN, &volume);
+		int ms = SampleManager.GetStreamedFilePosition(0);
+		if (volume > 0 && ms >= 0) frame.radio = {frRadio.id, ms, frRadio.serial};
+	}
+	static unsigned speaking;
+	float best = 0;
+	for (int i = 0; i < NUM_CHANNELS; ++i) {
+		Voice &v = frVoices[i];
+		if (v.id < 0 || !aChannel[i].HasSource()) continue;
+		if (!aChannel[i].IsUsed()) { v.id = -1; continue; }
+		ALfloat gain = 0, pos = 0;
+		alGetSourcef(alSources[i], AL_GAIN, &gain);
+		if (gain <= 0) continue;
+		alGetSourcef(alSources[i], AL_SEC_OFFSET, &pos);
+		v.ms = int(pos * 1000);
+		if (i == CHANNEL_POLICE_RADIO && v.id < SAMPLEBANK_MAX)
+			frame.police = v;
+		else {
+			// Keep the current speaker through small volume changes.
+			if (speaking == v.serial) gain *= 1.5f;
+			if (gain > best) { best = gain; frame.ped = v; }
+		}
+	}
+	speaking = frame.ped.serial;
+	return frame;
 }
 
 int32
