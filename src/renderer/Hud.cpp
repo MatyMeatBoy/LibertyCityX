@@ -3,6 +3,7 @@
 #endif
 #include "FreeRoamPlus.h"
 #include "common.h"
+#include "Draw.h"
 
 #include "Camera.h"
 #include "DMAudio.h"
@@ -170,6 +171,20 @@ struct Captions {
 	int language = -1;
 	unsigned lastWord = 0, serial = 0;
 	float hintTop = 28.f;
+    const Cue *broadcast = nullptr;
+    bool showDispatch = false;
+    unsigned overlayFrame = 0;
+
+    void FlushOverlay()
+    {
+        if (overlayFrame != CTimer::GetFrameCounter() || (!broadcast && !showDispatch)) return;
+        CFont::DrawFonts();
+        const unsigned now = CTimer::GetTimeInMilliseconds();
+        if (showDispatch) Print(dispatchText.words, 143, dispatch.Alpha(now), true);
+        if (broadcast) Print(broadcast->line, 43, top.Alpha(now), true);
+        broadcast = nullptr;
+        showDispatch = false;
+    }
 
 	void Load(int lang)
 	{
@@ -215,7 +230,10 @@ struct Captions {
 
 	void Draw(bool help, bool mission)
 	{
-		if (!help) hintTop = 28.f;
+		overlayFrame = CTimer::GetFrameCounter();
+        broadcast = nullptr;
+        showDispatch = false;
+        if (!help) hintTop = 28.f;
 		Load(FrontEndMenuManager.m_PrefsLanguage);
 		if (table.cues.empty()) return;
 		unsigned now = CTimer::GetTimeInMilliseconds();
@@ -223,7 +241,7 @@ struct Captions {
 		if (auto cue = station.At(table, Radio, audio.radio)) {
             // Move the hint once per hint session, never the broadcast.
             if (help && hintTop < 128.f) hintTop = 128.f;
-            Print(cue->line, 43, top.Alpha(now), true);
+            broadcast = cue;
         }
 		if (auto cue = street.At(table, Ped, audio.ped))
 			Print(cue->line, mission ? 262 : 335, bottom.Alpha(now), false);
@@ -239,7 +257,7 @@ struct Captions {
 		}
 		if (*dispatchText.words) {
             if (help) hintTop = 206.f;
-            Print(dispatchText.words, 143, dispatch.Alpha(now), true);
+            showDispatch = true;
         }
 	}
 };
@@ -1844,6 +1862,10 @@ void CHud::DrawAfterFade()
 	else {
 		BigMessageInUse[1] = 0.0f;
 	}
+#ifdef AUDIO_OAL
+    if (!CTimer::GetIsPaused() && CDraw::FadeValue == 0)
+        captions.FlushOverlay();
+#endif
 }
 
 void CHud::SetMessage(wchar *message)
