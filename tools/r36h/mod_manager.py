@@ -157,6 +157,7 @@ def overlay(base, available, selected):
 
 def launch(base, state_dir, available, selected, launcher, arguments):
     environment = os.environ.copy()
+    environment["RE3_RADIO_SPEAKERS"] = "1" if (state_dir / "radio-speakers").is_file() else "0"
     if not selected:
         environment["RE3_ASSET_VIEW"] = str(base)
         return subprocess.run([str(launcher), *arguments], env=environment, check=False).returncode
@@ -179,6 +180,8 @@ def launch(base, state_dir, available, selected, launcher, arguments):
                     target.symlink_to(source)
             (view / "userfiles").symlink_to(saves, target_is_directory=True)
             (view / "mp3").mkdir(exist_ok=True)
+            if (base / "FreeRoamPlus").is_dir():
+                (view / "FreeRoamPlus").symlink_to(base / "FreeRoamPlus", target_is_directory=True)
             ini = profile / "re3.ini"
             if ini.is_file() or (base / "re3.ini").is_file():
                 shutil.copyfile(ini if ini.is_file() else base / "re3.ini", view / "re3.ini")
@@ -214,8 +217,17 @@ def main():
         if args.command == "list":
             print(json.dumps({"available": list(available), "active": active}, ensure_ascii=False))
             return 0
-        names = (choose(available, active) if args.command == "menu" else
-                 args.names if args.command == "select" else active)
+        if args.command == "menu":
+            # Keep this preference out of the mod list and save-profile hash.
+            tag = "FreeRoamPlus: nombres de locutores"
+            flag = state_dir / "radio-speakers"
+            current = ([tag] if flag.is_file() else []) + active
+            chosen = choose([tag, *available], current)
+            if chosen is current:
+                return 0
+            names = [name for name in chosen if name != tag]
+        else:
+            names = args.names if args.command == "select" else active
         if args.command == "launch":
             missing = [name for name in names if name not in available]
             if missing:
@@ -227,6 +239,11 @@ def main():
             return launch(base, state_dir, available, names, args.launcher.resolve(strict=True), args.arguments)
         for name in names:
             file_map(available[name], mod=True)
+        if args.command == "menu":
+            if tag in chosen:
+                store(flag, b"1")
+            else:
+                flag.unlink(missing_ok=True)
         store(state, (json.dumps(names, ensure_ascii=False) + "\n").encode("utf-8"))
     except (OSError, ValueError) as error:
         print(f"Gestor de mods: {error}", file=sys.stderr)

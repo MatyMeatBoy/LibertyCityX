@@ -28,7 +28,11 @@ int main(int argc, char **argv)
 	rewind(f);
 	Table table;
 	table.Read(f);
-	fclose(f);
+    assert(table.Find(Radio, 1, 0, -1)->line[0] == 'U');
+    rewind(f);
+    table.Read(f, true);
+    assert(Line(table.Find(Radio, 1, 1160, -1)->line) == Encode("Double Clef FM: Dos"));
+    fclose(f);
 	assert(table.cues.size() == 6);
 	Clock station, street;
 	assert(station.At(table, Radio, {1, 100, 1})->line[0] == 'D');

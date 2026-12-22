@@ -193,7 +193,11 @@ struct Captions {
 		FILE *file = lang == CMenuManager::LANGUAGE_SPANISH ? OpenCaptions("FreeRoamPlus/es.tsv") : nullptr;
 		if (!file) file = OpenCaptions("FreeRoamPlus/en.tsv");
 		table.cues.clear();
-		if (file) { table.Read(file); fclose(file); }
+		if (file) {
+            const char *names = getenv("RE3_RADIO_SPEAKERS");
+            table.Read(file, names && !strcmp(names, "1"));
+            fclose(file);
+        }
 		station = Clock();
 		street = Clock();
 		dispatchText.Reset();

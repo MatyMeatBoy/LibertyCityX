@@ -25,3 +25,7 @@ c++ -std=c++17 tools/r36h/freeroamplus-test.cpp -o /tmp/frp
 ```
 
 El repositorio no incluye archivos de audio, tablas de diálogos ni partidas.
+
+## Nombres de locutores
+
+En el gestor de mods, activa «Nombres de locutores» para ver quién habla en la radio. La opción viene desactivada. El gestor guarda la selección en .gta3-mods/radio-speakers sin cambiar el perfil de partidas. Si la pista no identifica al locutor, se muestra la emisora.

@@ -58,7 +58,7 @@ inline void Convert(uint16_t *out, size_t capacity, const char *src)
 struct Table {
 	std::vector<Cue> cues;
 
-	void Read(FILE *file)
+	void Read(FILE *file, bool speakers = false)
 	{
 		cues.clear();
 		char row[2048];
@@ -78,7 +78,16 @@ struct Table {
 			    sscanf(field[3], "%9d%c", &cue.end, &extra) != 1 || cue.end <= cue.begin) continue;
 			cue.key = kind * 10000 + id;
 			char text[2304];
-			if (kind != Police && n == 6 && *field[5]) snprintf(text, sizeof(text), "%.64s: %s", field[5], field[4]);
+			const char *label = n == 6 ? field[5] : "";
+            if (kind == Radio && speakers && !*label) {
+                // The original streams have no per-speaker metadata.
+                static const char *stations[] = {"Head Radio", "Double Clef FM", "K-JAH", "Rise FM",
+                    "Lips 106", "Game Radio", "MSX FM", "Flashback FM", "Chatterbox"};
+                if (id < 9) label = stations[id];
+                else if (id == 10) label = "LCPD";
+            }
+            if ((kind == Ped || (kind == Radio && speakers)) && *label)
+                snprintf(text, sizeof(text), "%.64s: %s", label, field[4]);
 			else snprintf(text, sizeof(text), "%s", field[4]);
 			Convert(cue.line, 224, text);
 			if (*cue.line) cues.push_back(cue);
