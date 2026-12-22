@@ -169,6 +169,7 @@ struct Captions {
 	Dispatch dispatchText;
 	int language = -1;
 	unsigned lastWord = 0, serial = 0;
+	float hintTop = 28.f;
 
 	void Load(int lang)
 	{
@@ -214,12 +215,16 @@ struct Captions {
 
 	void Draw(bool help, bool mission)
 	{
+		if (!help) hintTop = 28.f;
 		Load(FrontEndMenuManager.m_PrefsLanguage);
 		if (table.cues.empty()) return;
 		unsigned now = CTimer::GetTimeInMilliseconds();
 		Frame audio = Sample();
-		if (auto cue = station.At(table, Radio, audio.radio))
-			Print(cue->line, help ? 113 : 54, top.Alpha(now), true);
+		if (auto cue = station.At(table, Radio, audio.radio)) {
+            // Move the hint once per hint session, never the broadcast.
+            if (help && hintTop < 128.f) hintTop = 128.f;
+            Print(cue->line, 43, top.Alpha(now), true);
+        }
 		if (auto cue = street.At(table, Ped, audio.ped))
 			Print(cue->line, mission ? 262 : 335, bottom.Alpha(now), false);
 
@@ -232,7 +237,10 @@ struct Captions {
 			}
 			lastWord = now;
 		}
-		if (*dispatchText.words) Print(dispatchText.words, help ? 193 : 143, dispatch.Alpha(now), true);
+		if (*dispatchText.words) {
+            if (help) hintTop = 206.f;
+            Print(dispatchText.words, 143, dispatch.Alpha(now), true);
+        }
 	}
 };
 static Captions captions;
@@ -1594,7 +1602,11 @@ void CHud::DrawAfterFade()
 			CFont::SetBackGroundOnlyTextOff();
 			CFont::SetBackgroundColor(CRGBA(0, 0, 0, fAlpha * 0.9f));
 			CFont::SetColor(CRGBA(175, 175, 175, 255));
-			CFont::PrintString(SCREEN_SCALE_X(26.0f), SCREEN_SCALE_Y(28.0f) + SCREEN_SCALE_Y_FIX((150.0f - PagerXOffset) * 0.6f), m_HelpMessageToPrint);
+			float helpTop = 28.f;
+#ifdef AUDIO_OAL
+            if (FrontEndMenuManager.m_PrefsShowSubtitles) helpTop = captions.hintTop;
+#endif
+            CFont::PrintString(SCREEN_SCALE_X(26.0f), SCREEN_SCALE_Y(helpTop) + SCREEN_SCALE_Y_FIX((150.0f - PagerXOffset) * 0.6f), m_HelpMessageToPrint);
 			CFont::SetAlphaFade(255.0f);
 		}
 	}
